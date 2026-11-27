@@ -1,6 +1,7 @@
 package params
 
 import (
+	_ "embed"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -25,11 +26,23 @@ func isMinimal(lines []string) bool {
 	return false
 }
 
+//go:embed popcateum.yaml
+var popcateumMainnet []byte
+
+// PopcateumConfig loads a fresh copy of the built-in Popcateum chain specification.
+func PopcateumConfig() (*BeaconChainConfig, error) {
+	return unmarshalConfig(popcateumMainnet, nil)
+}
+
 func UnmarshalConfigFile(path string, conf *BeaconChainConfig) (*BeaconChainConfig, error) {
 	yamlFile, err := os.ReadFile(path) // #nosec G304
 	if err != nil {
 		return nil, errors.Wrap(err, "Failed to read chain config file.")
 	}
+	return unmarshalConfig(yamlFile, conf)
+}
+
+func unmarshalConfig(yamlFile []byte, conf *BeaconChainConfig) (*BeaconChainConfig, error) {
 	// To track if config name is defined inside config file.
 	hasConfigName := false
 	// Convert 0x hex inputs to fixed bytes arrays

@@ -22,6 +22,7 @@ go_library(
         "testutils_develop.go",  # keep
         "values.go",
     ],
+    embedsrcs = ["popcateum.yaml"],
     importpath = "github.com/prysmaticlabs/prysm/v3/config/params",
     visibility = ["//visibility:public"],
     deps = [
@@ -46,6 +47,7 @@ go_test(
         "config_test.go",
         "configset_test.go",
         "loader_test.go",
+        "popcateum_test.go",
         "testnet_config_test.go",
         "testnet_prater_config_test.go",
     ],

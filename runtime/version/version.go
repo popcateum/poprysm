@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,26 @@ var gitCommit = "Local build"
 var buildDate = "Moments ago"
 var buildDateUnix = "0"
 var gitTag = "Unknown"
+
+var clientName = "Prysm"
+
+// UsePoprysm sets the client identity before starting either role.
+func UsePoprysm() {
+	clientName = "Poprysm"
+	if gitTag == "Unknown" || gitTag == "{STABLE_GIT_TAG}" {
+		gitTag = "v3.1.2-popcateum"
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && gitCommit == "Local build" {
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" {
+				gitCommit = setting.Value
+			}
+		}
+	}
+}
+
+// Poprysm identifies the downstream client and its upstream compatibility baseline.
+func Poprysm() string { return BuildData() + " (Prysm v3.1.2)" }
 
 // Version returns the version string of this build.
 func Version() string {
@@ -45,5 +66,5 @@ func BuildData() string {
 			gitCommit = strings.TrimRight(string(commit), "\r\n")
 		}
 	}
-	return fmt.Sprintf("Prysm/%s/%s", gitTag, gitCommit)
+	return fmt.Sprintf("%s/%s/%s", clientName, gitTag, gitCommit)
 }

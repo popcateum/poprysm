@@ -14,6 +14,7 @@ go_library(
         "//api/gateway:__pkg__",
         "//beacon-chain:__subpackages__",
         "//cmd/beacon-chain:__subpackages__",
+        "//cmd/poprysm:__pkg__",
         "//testing/endtoend:__subpackages__",
     ],
     deps = [

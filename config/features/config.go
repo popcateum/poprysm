@@ -20,6 +20,7 @@ The process for implementing new features using this package is as follows:
 package features
 
 import (
+	"fmt"
 	"os"
 	"os/signal"
 	"sync"
@@ -115,6 +116,20 @@ func InitWithReset(c *Flags) func() {
 
 // configureTestnet sets the config according to specified testnet flag
 func configureTestnet(ctx *cli.Context) error {
+	if cmd.IsPoprysm(ctx) {
+		if ctx.Bool(PraterTestnet.Name) || ctx.Bool(RopstenTestnet.Name) || ctx.Bool(SepoliaTestnet.Name) {
+			return fmt.Errorf("Ethereum testnet flags belong to Prysm; select a Poprysm network with --chain-config-file")
+		}
+		if ctx.IsSet(cmd.ChainConfigFileFlag.Name) {
+			return params.LoadChainConfigFile(ctx.String(cmd.ChainConfigFileFlag.Name), nil)
+		}
+		cfg, err := params.PopcateumConfig()
+		if err != nil {
+			return err
+		}
+		log.WithField("network", cfg.ConfigName).Info("Running on Popcateum mainnet")
+		return params.SetActive(cfg)
+	}
 	if ctx.Bool(PraterTestnet.Name) {
 		log.Warn("Running on the Prater Testnet")
 		if err := params.SetActive(params.PraterConfig().Copy()); err != nil {

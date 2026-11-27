@@ -1,5 +1,5 @@
 // This code was adapted from https://github.com/ethereum/go-ethereum/blob/master/cmd/geth/usage.go
-package main
+package app
 
 import (
 	"io"
@@ -127,7 +127,7 @@ var appHelpFlagGroups = []flagGroup{
 	},
 }
 
-func init() {
+func configureHelp() {
 	cli.AppHelpTemplate = appHelpTemplate
 
 	type helpData struct {
@@ -138,10 +138,12 @@ func init() {
 	originalHelpPrinter := cli.HelpPrinter
 	cli.HelpPrinter = func(w io.Writer, tmpl string, data interface{}) {
 		if tmpl == appHelpTemplate {
-			for _, group := range appHelpFlagGroups {
-				sort.Sort(cli.FlagsByName(group.Flags))
+			groups := append([]flagGroup(nil), appHelpFlagGroups...)
+			for i := range groups {
+				groups[i].Flags = features.ActiveFlags(groups[i].Flags)
+				sort.Sort(cli.FlagsByName(groups[i].Flags))
 			}
-			originalHelpPrinter(w, tmpl, helpData{data, appHelpFlagGroups})
+			originalHelpPrinter(w, tmpl, helpData{data, groups})
 		} else {
 			originalHelpPrinter(w, tmpl, data)
 		}

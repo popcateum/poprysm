@@ -126,7 +126,7 @@ func configureNetwork(cliCtx *cli.Context) {
 
 func configureInteropConfig(cliCtx *cli.Context) error {
 	// an explicit chain config was specified, don't mess with it
-	if cliCtx.IsSet(cmd.ChainConfigFileFlag.Name) {
+	if cliCtx.IsSet(cmd.ChainConfigFileFlag.Name) || cmd.IsPoprysm(cliCtx) {
 		return nil
 	}
 	genStateIsSet := cliCtx.IsSet(flags.InteropGenesisStateFlag.Name)

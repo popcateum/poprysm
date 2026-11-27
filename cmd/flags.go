@@ -257,6 +257,14 @@ var (
 	}
 )
 
+// PoprysmProfile identifies invocations of the Popcateum frontend.
+const PoprysmProfile = "poprysm"
+
+// IsPoprysm also works for nested wallet and account commands.
+func IsPoprysm(ctx *cli.Context) bool {
+	return ctx.App != nil && ctx.App.Metadata[PoprysmProfile] == true
+}
+
 // LoadFlagsFromConfig sets flags values from config file if ConfigFileFlag is set.
 func LoadFlagsFromConfig(cliCtx *cli.Context, flags []cli.Flag) error {
 	if cliCtx.IsSet(ConfigFileFlag.Name) {

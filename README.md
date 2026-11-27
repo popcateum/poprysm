@@ -1,37 +1,62 @@
-# Prysm: An Ethereum Consensus Implementation Written in Go
+# Poprysm
 
-[![Build status](https://badge.buildkite.com/b555891daf3614bae4284dcf365b2340cefc0089839526f096.svg?branch=master)](https://buildkite.com/prysmatic-labs/prysm)
-[![Go Report Card](https://goreportcard.com/badge/github.com/prysmaticlabs/prysm)](https://goreportcard.com/report/github.com/prysmaticlabs/prysm)
-[![Consensus_Spec_Version 1.2.0](https://img.shields.io/badge/Consensus%20Spec%20Version-v1.2.0-blue.svg)](https://github.com/ethereum/consensus-specs/tree/v1.2.0)
-[![Execution_API_Version 1.0.0-beta.1](https://img.shields.io/badge/Execution%20API%20Version-v1.0.0.beta.1-blue.svg)](https://github.com/ethereum/execution-apis/tree/v1.0.0-beta.1/src/engine)
-[![Discord](https://user-images.githubusercontent.com/7288322/34471967-1df7808a-efbb-11e7-9088-ed0b04151291.png)](https://discord.gg/CTYGPUJ)
-[![GitPOAP Badge](https://public-api.gitpoap.io/v1/repo/prysmaticlabs/prysm/badge)](https://www.gitpoap.io/gh/prysmaticlabs/prysm)
+Poprysm runs the Popcateum consensus layer, branded **Popcorn**. Its two commands are `poprysm beacon` and `poprysm validator`. The fork starts from [Prysm v3.1.2](https://github.com/OffchainLabs/prysm/tree/v3.1.2) and supports the deposit-driven genesis and Bellatrix Merge with [Maine Coon gpop](https://github.com/popcateum/go-popcateum). Capella and later upgrades require a subsequent client release.
 
-This is the core repository for Prysm, a [Golang](https://golang.org/) implementation of the [Ethereum Consensus](https://ethereum.org/en/eth2/) specification, developed by [Prysmatic Labs](https://prysmaticlabs.com). See the [Changelog](https://github.com/prysmaticlabs/prysm/releases) for details of the latest releases and upcoming breaking changes.
+## Build
 
-### Getting Started
+Use a C compiler and Go 1.19.13 for this upstream dependency set. With a recent Go launcher on macOS:
 
-A detailed set of installation and usage instructions as well as breakdowns of each individual component are available in the [official documentation portal](https://docs.prylabs.network). If you still have questions, feel free to stop by our [Discord](https://discord.gg/CTYGPUJ).
+```sh
+CGO_ENABLED=1 CGO_CFLAGS='-O2 -g -gdwarf-4' GOTOOLCHAIN=go1.19.13 \
+  go build -trimpath -o ./bin/poprysm ./cmd/poprysm
+./bin/poprysm --version
+```
 
-### Staking on Mainnet
+On Linux, use the same build command without `CGO_CFLAGS`. With Go 1.19.13 installed directly, `GOTOOLCHAIN` can be omitted. The executable contains both roles.
 
-To participate in staking, you can join the [official eth2 launchpad](https://launchpad.ethereum.org). The launchpad is the only recommended way to become a validator on mainnet. You can explore validator rewards/penalties via Bitfly's block explorer: [beaconcha.in](https://beaconcha.in), and follow the latest blocks added to the chain on [beaconscan](https://beaconscan.com).
+## Run on Popcateum mainnet
 
+Start a synced Maine Coon execution client with its authenticated Engine API on `127.0.0.1:9551`. Point the beacon process at that client's JWT file. The first node follows the deposits from Popstar to derive genesis.
 
-## Contributing
-### Branches
-Prysm maintains two permanent branches:
+```sh
+./bin/poprysm beacon --jwt-secret /path/to/gpop/jwtsecret
+```
 
-* [master](https://github.com/prysmaticlabs/prysm/tree/master): This points to the latest stable release. It is ideal for most users.
-* [develop](https://github.com/prysmaticlabs/prysm/tree/develop): This is used for development, it contains the latest PRs. Developers should base their PRs on this branch.
+On the machine that will sign, import the EIP-2335 validator keystores once. Start the validator in a second terminal, supplying the execution address for proposal fees.
 
-### Guide
-Want to get involved? Check out our [Contribution Guide](https://docs.prylabs.network/docs/contribute/contribution-guidelines/) to learn more!
+```sh
+./bin/poprysm validator accounts import --keys-dir /path/to/validator_keys
+./bin/poprysm validator --suggested-fee-recipient "$FEE_RECIPIENT"
+```
+
+When moving an existing Popcateum validator, stop its old signer first. Use its existing wallet and slashing-protection database with `--wallet-dir` and `--datadir`, or migrate its slashing history before signing. The 6-second setting applies from mainnet genesis. A chain already started at 12 seconds needs its own coordinated transition.
+
+### Defaults
+
+| Setting | Popcateum mainnet |
+| --- | --- |
+| Slot / epoch | 6 seconds / 32 slots (192 seconds) |
+| Genesis | 64 validators with 32 POP each, 86,400-second genesis delay |
+| Genesis / Altair / Bellatrix | `0x909ca700` / `0x909ca701` at epoch 1 / `0x909ca702` at epoch 2 |
+| Reward factor | 6,400 |
+| Execution chain and network ID | 1213 |
+| Deposit contract / first block scanned | `0x909ca70000000000000000000000000000000001` / 8,905,000 |
+| Terminal total difficulty | 7,288,759,620,794,051 |
+| Discovery / peer connections | UDP 32000 / TCP 33000 |
+| Beacon REST / gRPC | 127.0.0.1:33500 / 127.0.0.1:34000 |
+| Beacon / validator metrics | 127.0.0.1:35050 / 127.0.0.1:35051 |
+
+The [chain configuration](config/params/popcateum.yaml) is embedded in the executable. Additional nodes can use `--bootstrap-node /path/to/bootstrap_nodes.yaml --min-sync-peers 1` with a YAML list of reachable Popcateum **beacon ENRs**. The built-in list is empty so the first node can start independently. Each beacon still needs a connected execution client.
+
+The default data root is `~/Library/Application Support/Poprysm/mainnet` on macOS, `~/.poprysm/mainnet` on Linux and `%LOCALAPPDATA%\Poprysm\mainnet` on Windows. The beacon database, validator database and wallet use separate subdirectories named `beacon`, `validator` and `wallet`. Both roles accept Prysm's `--config-file` for runtime flags and `--chain-config-file` for an explicit chain specification. Pass the same consensus settings to all participants.
+
+Check the running node before signing:
+
+```sh
+curl -fsS http://127.0.0.1:33500/eth/v1/config/spec | \
+  jq '.data | {CONFIG_NAME, SECONDS_PER_SLOT, SLOTS_PER_EPOCH, GENESIS_FORK_VERSION, BASE_REWARD_FACTOR}'
+```
 
 ## License
 
-[GNU General Public License v3.0](https://www.gnu.org/licenses/gpl-3.0.en.html)
-
-## Legal Disclaimer
-
-[Terms of Use](/TERMS_OF_SERVICE.md)
+[GNU General Public License v3.0](LICENSE.md) · [Terms of Use](TERMS_OF_SERVICE.md)
