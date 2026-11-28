@@ -1,0 +1,78 @@
+name: Poprysm release binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Poprysm release tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2022, os: windows, arch: amd64 }
+          - { runner: macos-15, os: darwin, arch: arm64 }
+          - { runner: macos-15-intel, os: darwin, arch: amd64 }
+          - { runner: ubuntu-22.04, os: linux, arch: amd64 }
+          - { runner: ubuntu-22.04-arm, os: linux, arch: arm64 }
+    name: ${{ matrix.os }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CGO_ENABLED: '1'
+      CGO_CFLAGS: '-O2 -g -gdwarf-4 -D__BLST_PORTABLE__'
+      RELEASE_TAG: ${{ inputs.version }}
+      TARGET_OS: ${{ matrix.os }}
+      TARGET_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.19.13'
+          cache: false
+      - name: Build, test and package
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-popcateum([.][0-9]+)?$ ]]
+          test "$(go env GOOS)/$(go env GOARCH)" = "$TARGET_OS/$TARGET_ARCH"
+          version_pkg=github.com/prysmaticlabs/prysm/v3/runtime/version
+          ldflags="-linkmode=external -X $version_pkg.gitTag=$RELEASE_TAG -X $version_pkg.gitCommit=$GITHUB_SHA"
+          ldflags+=" -X $version_pkg.buildDate=$(git show -s --format=%cI HEAD) -X $version_pkg.buildDateUnix=$(git show -s --format=%ct HEAD)"
+          tags=""
+          exe=poprysm
+          case "$TARGET_OS" in
+            darwin) export MACOSX_DEPLOYMENT_TARGET=11.0 ;;
+            linux) ldflags+=" -extldflags=-static"; tags=netgo,osusergo ;;
+            windows) ldflags+=" -extldflags=-static"; exe=poprysm.exe ;;
+          esac
+          go test -mod=readonly -ldflags "$ldflags" -tags "$tags" ./cmd/poprysm ./config/params ./crypto/bls/blst -run '^(TestCommand|TestPopcateumMainnet|TestSignVerify)$'
+          mkdir -p package dist
+          go build -mod=readonly -trimpath -ldflags "-s -w $ldflags" -tags "$tags" -o "package/$exe" ./cmd/poprysm
+          test "$(./package/"$exe" --version)" = "Poprysm/$RELEASE_TAG/$GITHUB_SHA (Prysm v3.1.2)"
+          ./package/"$exe" beacon --help > /dev/null
+          ./package/"$exe" validator --help > /dev/null
+          cp README.md LICENSE.md TERMS_OF_SERVICE.md package/
+          asset="poprysm-$TARGET_OS-$TARGET_ARCH-${RELEASE_TAG#v}"
+          if [[ "$TARGET_OS" == windows ]]; then
+            (cd package && 7z a -tzip "../dist/$asset.zip" "$exe" README.md LICENSE.md TERMS_OF_SERVICE.md)
+          else
+            tar -czf "dist/$asset.tar.gz" -C package "$exe" README.md LICENSE.md TERMS_OF_SERVICE.md
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: poprysm-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
