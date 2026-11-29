@@ -24,7 +24,7 @@ var clientName = "Prysm"
 func UsePoprysm() {
 	clientName = "Poprysm"
 	if gitTag == "Unknown" || gitTag == "{STABLE_GIT_TAG}" {
-		gitTag = "v3.1.2-popcateum"
+		gitTag = "v3.1.2-popcateum.1"
 	}
 	if info, ok := debug.ReadBuildInfo(); ok && gitCommit == "Local build" {
 		for _, setting := range info.Settings {

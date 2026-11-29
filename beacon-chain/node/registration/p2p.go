@@ -16,7 +16,12 @@ func P2PPreregistration(cliCtx *cli.Context) (bootstrapNodeAddrs []string, dataD
 	bootnodesTemp := params.BeaconNetworkConfig().BootstrapNodes // actual CLI values
 	bootstrapNodeAddrs = make([]string, 0)                       // dest of final list of nodes
 	for _, addr := range bootnodesTemp {
-		if filepath.Ext(addr) == ".yaml" {
+		if addr == params.PopcateumBeaconTree {
+			if !cliCtx.Bool(cmd.NoDiscovery.Name) {
+				nodes := beaconDNSBootnodes(addr, params.PopcateumBeaconFallback, nil)
+				bootstrapNodeAddrs = append(bootstrapNodeAddrs, nodes...)
+			}
+		} else if filepath.Ext(addr) == ".yaml" {
 			fileNodes, err := readbootNodes(addr)
 			if err != nil {
 				return nil, "", err

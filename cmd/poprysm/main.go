@@ -78,9 +78,9 @@ func run(args []string) error {
 	}
 	network := params.BeaconNetworkConfig().Copy()
 	network.ContractDeploymentBlock = 8905000
-	network.BootstrapNodes = nil
+	network.BootstrapNodes = []string{params.PopcateumBeaconTree}
 	params.OverrideBeaconNetworkConfig(network)
-	cmd.BootstrapNode.Value = cli.NewStringSlice()
+	cmd.BootstrapNode.Value = cli.NewStringSlice(network.BootstrapNodes...)
 	cmd.P2PUDPPort.Value = 32000
 	cmd.P2PTCPPort.Value = 33000
 	bflags.ExecutionEngineEndpoint.Value = "http://127.0.0.1:9551"

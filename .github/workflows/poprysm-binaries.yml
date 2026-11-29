@@ -56,7 +56,7 @@ jobs:
             linux) ldflags+=" -extldflags=-static"; tags=netgo,osusergo ;;
             windows) ldflags+=" -extldflags=-static"; exe=poprysm.exe ;;
           esac
-          go test -mod=readonly -ldflags "$ldflags" -tags "${tags:+$tags,}develop" ./cmd/poprysm ./config/params ./crypto/bls/blst -run '^(TestCommand|TestPopcateumMainnet|TestSignVerify)$'
+          go test -mod=readonly -ldflags "$ldflags" -tags "${tags:+$tags,}develop" ./cmd/poprysm ./beacon-chain/node/registration ./config/params ./crypto/bls/blst -run '^(TestCommand|TestBeaconDNSBootnodes|TestPopcateumMainnet|TestSignVerify)$'
           mkdir -p package dist
           go build -mod=readonly -trimpath -ldflags "-s -w $ldflags" -tags "$tags" -o "package/$exe" ./cmd/poprysm
           test "$(./package/"$exe" --version)" = "Poprysm/$RELEASE_TAG/$GITHUB_SHA (Prysm v3.1.2)"

@@ -29,7 +29,7 @@ func TestCommand(t *testing.T) {
 		fail bool
 	}{
 		{[]string{"--version"}, []string{"Poprysm/", "Prysm v3.1.2"}, false},
-		{[]string{"beacon", "--help"}, []string{"poprysm beacon", "127.0.0.1:9551", "32000", "33000", "33500", "34000", "35050", "8905000"}, false},
+		{[]string{"beacon", "--help"}, []string{"poprysm beacon", "127.0.0.1:9551", "32000", "33000", "33500", "34000", "35050", "8905000", "beacon.popdisco.popcateum.org"}, false},
 		{[]string{"validator", "--help"}, []string{"poprysm validator", "127.0.0.1:34000", "35051"}, false},
 		{[]string{"validator", "accounts", "import", "--help"}, []string{"poprysm validator accounts import", "--keys-dir", "--wallet-dir"}, false},
 		{[]string{"popcorn"}, []string{"unknown command"}, true},

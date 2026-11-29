@@ -46,7 +46,7 @@ When moving an existing Popcateum validator, stop its old signer first. Use its 
 | Beacon REST / gRPC | 127.0.0.1:33500 / 127.0.0.1:34000 |
 | Beacon / validator metrics | 127.0.0.1:35050 / 127.0.0.1:35051 |
 
-The [chain configuration](config/params/popcateum.yaml) is embedded in the executable. Additional nodes can use `--bootstrap-node /path/to/bootstrap_nodes.yaml --min-sync-peers 1` with a YAML list of reachable Popcateum **beacon ENRs**. The built-in list is empty so the first node can start independently. Each beacon still needs a connected execution client.
+The [chain configuration](config/params/popcateum.yaml) is embedded in the executable. At startup the beacon node reads the signed consensus ENR tree at `beacon.popdisco.popcateum.org`. The tree signing public key and an emergency beacon ENR are built into Poprysm. A successful lookup supplies the current public peers, including verified community nodes. A DNS outage falls back to the bundled ENR. Use `--bootstrap-node /path/to/bootstrap_nodes.yaml` to override automatic discovery with your own list of beacon ENRs. Each beacon still needs a connected execution client.
 
 The default data root is `~/Library/Application Support/Poprysm/mainnet` on macOS, `~/.poprysm/mainnet` on Linux and `%LOCALAPPDATA%\Poprysm\mainnet` on Windows. The beacon database, validator database and wallet use separate subdirectories named `beacon`, `validator` and `wallet`. Both roles accept Prysm's `--config-file` for runtime flags and `--chain-config-file` for an explicit chain specification. Pass the same consensus settings to all participants.
 
