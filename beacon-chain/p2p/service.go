@@ -217,6 +217,9 @@ func (s *Service) Start() {
 			log.WithError(err).Error("Could not connect to static peer")
 		}
 		s.connectWithAllPeers(addrs)
+		for _, addr := range addrs {
+			peersToWatch = append(peersToWatch, addr.String())
+		}
 	}
 	// Initialize metadata according to the
 	// current epoch.
@@ -228,7 +231,7 @@ func (s *Service) Start() {
 
 	// Periodic functions.
 	async.RunEvery(s.ctx, params.BeaconNetworkConfig().TtfbTimeout, func() {
-		ensurePeerConnections(s.ctx, s.host, peersToWatch...)
+		s.ensurePeerConnections(peersToWatch...)
 	})
 	async.RunEvery(s.ctx, 30*time.Minute, s.Peers().Prune)
 	async.RunEvery(s.ctx, params.BeaconNetworkConfig().RespTimeout, s.updateMetrics)

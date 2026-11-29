@@ -53,8 +53,14 @@ func (q *blocksQueue) resetFromSlot(ctx context.Context, startSlot types.Slot) e
 		q.smm.addStateMachine(i)
 	}
 
+	lastStart := startSlot.Add(blocksPerRequest * (lookaheadSteps - 1))
+	if q.mode == modeNonConstrained && lastStart >= q.highestExpectedSlot {
+		// All known blocks are within the contiguous retry window.
+		q.smm.addStateMachine(lastStart)
+		return nil
+	}
 	// Replace the last (currently activated) state machine to start with best known non-skipped slot.
-	nonSkippedSlot, err := q.blocksFetcher.nonSkippedSlotAfter(ctx, startSlot.Add(blocksPerRequest*(lookaheadSteps-1)-1))
+	nonSkippedSlot, err := q.blocksFetcher.nonSkippedSlotAfter(ctx, lastStart-1)
 	if err != nil {
 		return err
 	}
@@ -68,7 +74,7 @@ func (q *blocksQueue) resetFromSlot(ctx context.Context, startSlot types.Slot) e
 		}
 	}
 	if nonSkippedSlot > q.highestExpectedSlot {
-		nonSkippedSlot = startSlot.Add(blocksPerRequest * (lookaheadSteps - 1))
+		nonSkippedSlot = lastStart
 	}
 	q.smm.addStateMachine(nonSkippedSlot)
 	return nil

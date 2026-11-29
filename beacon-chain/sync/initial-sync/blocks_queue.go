@@ -1,6 +1,7 @@
 package initialsync
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"time"
@@ -22,15 +23,9 @@ const (
 	pollingInterval = 200 * time.Millisecond
 	// staleEpochTimeout is an period after which epoch's state is considered stale.
 	staleEpochTimeout = 1 * time.Second
-	// skippedMachineTimeout is a period after which skipped machine is considered as stuck
-	// and is reset (if machine is the last one, then all machines are reset and search for
-	// skipped slot or backtracking takes place).
-	skippedMachineTimeout = 10 * staleEpochTimeout
 	// lookaheadSteps is a limit on how many forward steps are loaded into queue.
 	// Each step is managed by assigned finite state machine. Must be >= 2.
 	lookaheadSteps = 8
-	// noRequiredPeersErrMaxRetries defines number of retries when no required peers are found.
-	noRequiredPeersErrMaxRetries = 1000
 	// noRequiredPeersErrRefreshInterval defines interval for which queue will be paused before
 	// making the next attempt to obtain data.
 	noRequiredPeersErrRefreshInterval = 15 * time.Second
@@ -78,12 +73,9 @@ type blocksQueue struct {
 	chain               blockchainService
 	highestExpectedSlot types.Slot
 	mode                syncMode
-	exitConditions      struct {
-		noRequiredPeersErrRetries int
-	}
-	fetchedData chan *blocksQueueFetchedData // output channel for ready blocks
-	staleEpochs map[types.Epoch]uint8        // counter to keep track of stale FSMs
-	quit        chan struct{}                // termination notifier
+	fetchedData         chan *blocksQueueFetchedData // output channel for ready blocks
+	staleEpochs         map[types.Epoch]uint8        // counter to keep track of stale FSMs
+	quit                chan struct{}                // termination notifier
 }
 
 // blocksQueueFetchedData is a data container that is returned from a queue on each step.
@@ -204,32 +196,40 @@ func (q *blocksQueue) loop() {
 				fsm := q.smm.machines[key]
 				if err := fsm.trigger(eventTick, nil); err != nil {
 					log.WithFields(logrus.Fields{
-						"highestExpectedSlot":       q.highestExpectedSlot,
-						"noRequiredPeersErrRetries": q.exitConditions.noRequiredPeersErrRetries,
-						"event":                     eventTick,
-						"epoch":                     slots.ToEpoch(fsm.start),
-						"start":                     fsm.start,
-						"error":                     err.Error(),
+						"highestExpectedSlot": q.highestExpectedSlot,
+						"event":               eventTick,
+						"epoch":               slots.ToEpoch(fsm.start),
+						"start":               fsm.start,
+						"error":               err.Error(),
 					}).Debug("Can not trigger event")
 					if errors.Is(err, errNoRequiredPeers) {
-						forceExit := q.exitConditions.noRequiredPeersErrRetries > noRequiredPeersErrMaxRetries
-						if q.mode == modeStopOnFinalizedEpoch || forceExit {
+						if q.mode == modeStopOnFinalizedEpoch {
 							q.cancel()
 						} else {
-							q.exitConditions.noRequiredPeersErrRetries++
 							log.Debug("Waiting for finalized peers")
-							time.Sleep(noRequiredPeersErrRefreshInterval)
+							select {
+							case <-q.ctx.Done():
+								return
+							case <-time.After(noRequiredPeersErrRefreshInterval):
+							}
 						}
 						continue
 					}
 				}
-				// Do garbage collection, and advance sliding window forward.
-				if q.chain.HeadSlot() >= fsm.start.Add(blocksPerRequest-1) {
-					highestStartSlot, err := q.smm.highestStartSlot()
-					if err != nil {
-						log.WithError(err).Debug("Cannot obtain highest epoch state number")
-						continue
-					}
+				// A window reset can replace this machine during its tick.
+				if q.smm.machines[key] != fsm {
+					continue
+				}
+				highestStartSlot, err := q.smm.highestStartSlot()
+				if err != nil {
+					log.WithError(err).Debug("Cannot obtain highest start slot")
+					continue
+				}
+				// A successful empty range can make room for the next request even
+				// when the gap is larger than the entire lookahead window. This
+				// advances only the search cursor, never the validated chain head.
+				emptyReply := fsm.state == stateSkipped && fsm.pid != "" && len(fsm.blocks) == 0
+				if q.chain.HeadSlot() >= fsm.start.Add(blocksPerRequest-1) || (emptyReply && highestStartSlot < q.highestExpectedSlot) {
 					if err := q.smm.removeStateMachine(fsm.start); err != nil {
 						log.WithError(err).Debug("Can not remove state machine")
 					}
@@ -396,30 +396,28 @@ func (q *blocksQueue) onProcessSkippedEvent(ctx context.Context) eventHandlerFn 
 			return m.state, errInvalidInitialState
 		}
 
-		// Only the highest epoch with skipped state can trigger extension.
-		if !m.isLast() {
-			// When a state machine stays in skipped state for too long - reset it.
-			if time.Since(m.updated) > skippedMachineTimeout {
-				return stateNew, nil
-			}
-			return m.state, nil
-		}
-
-		// Make sure that all machines are in skipped state i.e. manager cannot progress without reset or
-		// moving the last machine's start block forward (in an attempt to find next non-skipped block).
-		if !q.smm.allMachinesInState(stateSkipped) {
+		// Retry the window as a whole. Retrying individual empty ranges while
+		// other requests are in flight can indefinitely block a later batch
+		// from a single rate-limited peer.
+		if !m.isLast() || !q.smm.allMachinesInState(stateSkipped) {
 			return m.state, nil
 		}
 
 		// Check if we have enough peers to progress, or sync needs to halt (due to no peers available).
 		bestFinalizedSlot := q.blocksFetcher.bestFinalizedSlot()
 		if q.mode == modeStopOnFinalizedEpoch {
-			if bestFinalizedSlot <= q.chain.HeadSlot() {
+			if bestFinalizedSlot <= q.chain.HeadSlot() || q.atFinalizedRoot(ctx, slots.ToEpoch(bestFinalizedSlot)) {
 				return stateSkipped, errNoRequiredPeers
 			}
 		} else {
-			if q.blocksFetcher.bestNonFinalizedSlot() <= q.chain.HeadSlot() {
+			target := q.blocksFetcher.bestNonFinalizedSlot()
+			if target <= q.chain.HeadSlot() {
 				return stateSkipped, errNoRequiredPeers
+			}
+			// The peer may have resumed beyond the range we already checked.
+			// Extend the target before retrying, even if a fork probe finds nothing.
+			if target > q.highestExpectedSlot {
+				q.highestExpectedSlot = target
 			}
 		}
 
@@ -442,6 +440,24 @@ func (q *blocksQueue) onProcessSkippedEvent(ctx context.Context) eventHandlerFn 
 		}
 		return stateSkipped, q.resetFromSlot(ctx, startSlot)
 	}
+}
+
+// A finalized epoch can start in a gap. Once our validated head is the
+// advertised checkpoint block, head sync can fetch its child beyond the gap.
+func (q *blocksQueue) atFinalizedRoot(ctx context.Context, epoch types.Epoch) bool {
+	var zero [32]byte
+	head, err := q.chain.HeadRoot(ctx)
+	if err != nil || len(head) != len(zero) || bytes.Equal(head, zero[:]) {
+		return false
+	}
+	peers := q.blocksFetcher.p2p.Peers()
+	for _, pid := range peers.Connected() {
+		state, err := peers.ChainState(pid)
+		if err == nil && state != nil && state.FinalizedEpoch == epoch && bytes.Equal(head, state.FinalizedRoot) {
+			return true
+		}
+	}
+	return false
 }
 
 // onCheckStaleEvent is an event that allows to mark stale epochs,

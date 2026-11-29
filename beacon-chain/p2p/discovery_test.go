@@ -217,6 +217,14 @@ func TestStaticPeering_PeersAreAdded(t *testing.T) {
 	time.Sleep(4 * time.Second)
 	ps := s.host.Network().Peers()
 	assert.Equal(t, 5, len(ps), "Not all peers added to peerstore")
+	// Discovery is disabled. The configured static peer must reconnect on its own.
+	id := hosts[0].ID()
+	require.NoError(t, s.host.Network().ClosePeer(id))
+	deadline := time.Now().Add(3 * params.BeaconNetworkConfig().TtfbTimeout)
+	for s.host.Network().Connectedness(id) != network.Connected && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	assert.Equal(t, network.Connected, s.host.Network().Connectedness(id))
 	require.NoError(t, s.Stop())
 	exitRoutine <- true
 }

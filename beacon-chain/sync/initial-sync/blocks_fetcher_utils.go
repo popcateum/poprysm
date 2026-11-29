@@ -296,10 +296,24 @@ func (f *blocksFetcher) bestFinalizedSlot() types.Slot {
 	return params.BeaconConfig().SlotsPerEpoch.Mul(uint64(finalizedEpoch))
 }
 
-// bestNonFinalizedSlot returns the highest non-finalized slot of enough number of connected peers.
+// bestNonFinalizedSlot returns a target for fetching blocks, not a fork choice decision.
 func (f *blocksFetcher) bestNonFinalizedSlot() types.Slot {
 	headEpoch := slots.ToEpoch(f.chain.HeadSlot())
-	targetEpoch, _ := f.p2p.Peers().BestNonFinalized(flags.Get().MinimumSyncPeers*2, headEpoch)
+	status := f.p2p.Peers()
+	minPeers := flags.Get().MinimumSyncPeers
+	if minPeers <= 1 {
+		// A peer can resume with just one block partway through the same epoch.
+		// Rounding its head down to an epoch boundary would hide that block.
+		_, ids := status.BestNonFinalized(1, headEpoch)
+		if len(ids) > 0 {
+			state, err := status.ChainState(ids[0]) // peers are ordered by head slot
+			if err == nil && state != nil {
+				return state.HeadSlot
+			}
+		}
+		return 0
+	}
+	targetEpoch, _ := status.BestNonFinalized(minPeers*2, headEpoch)
 	return params.BeaconConfig().SlotsPerEpoch.Mul(uint64(targetEpoch))
 }
 

@@ -299,6 +299,85 @@ func TestBlocksQueue_Loop(t *testing.T) {
 	}
 }
 
+func TestBlocksQueue_SparseSinglePeer(t *testing.T) {
+	// 238 consecutive empty slots and two further gaps longer than the entire
+	// lookahead window, including isolated blocks on window/epoch boundaries.
+	want := []types.Slot{1, 3, 2242, 2481, 2482, 4095, 4096, 8192}
+	for _, mode := range []syncMode{modeStopOnFinalizedEpoch, modeNonConstrained} {
+		t.Run(fmt.Sprint(mode), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+			defer cancel()
+			tip := want[len(want)-1]
+			mc, p2p, _ := initializeTestServices(t, want, []*peerData{
+				{blocks: want, finalizedEpoch: slots.ToEpoch(tip), headSlot: tip},
+			})
+			fetcher := newBlocksFetcher(ctx, &blocksFetcherConfig{p2p: p2p, chain: mc})
+			// One outbound batch at a time, with a short refill period for this test.
+			n := int64(fetcher.blocksPerSecond)
+			fetcher.rateLimiter = leakybucket.NewCollector(float64(n), n, 20*time.Millisecond, false)
+			q := newBlocksQueue(ctx, &blocksQueueConfig{
+				blocksFetcher: fetcher, chain: mc, mode: mode, highestExpectedSlot: tip,
+			})
+			require.NoError(t, q.start())
+			defer func() { cancel(); require.NoError(t, q.stop()) }()
+			var got []types.Slot
+			for batch := range q.fetchedData {
+				for _, block := range batch.blocks {
+					if block.Block().Slot() <= mc.HeadSlot() {
+						continue
+					}
+					root, err := block.Block().HashTreeRoot()
+					require.NoError(t, err)
+					// The mock receiver checks the parent against its validated head.
+					require.NoError(t, mc.ReceiveBlock(ctx, block, root))
+					got = append(got, block.Block().Slot())
+				}
+			}
+			require.DeepEqual(t, want, got)
+		})
+	}
+}
+
+func TestBlocksQueue_SinglePeerResumesAfterEmptyRanges(t *testing.T) {
+	previous := flags.Get()
+	cfg := *previous
+	cfg.MinimumSyncPeers = 1
+	flags.Init(&cfg)
+	t.Cleanup(func() { flags.Init(previous) })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	mc, host, _ := initializeTestServices(t, []types.Slot{100, 109, 660}, nil)
+	id := connectPeer(t, host, &peerData{blocks: []types.Slot{109, 660}, headSlot: 100}, host.Peers())
+	queue := newBlocksQueue(ctx, &blocksQueueConfig{
+		chain: mc, p2p: host, mode: modeNonConstrained, highestExpectedSlot: 105,
+	})
+	retry := queue.onProcessSkippedEvent(ctx)
+	for _, span := range [][2]types.Slot{{100, 109}, {109, 660}} {
+		head, next := span[0], span[1]
+		require.NoError(t, mc.State.SetSlot(head))
+		require.NoError(t, queue.smm.removeAllStateMachines())
+		m := queue.smm.addStateMachine(head + 1)
+		m.setState(stateSkipped)
+		_, err := retry(m, nil)
+		require.ErrorIs(t, err, errNoRequiredPeers)
+
+		status, err := host.Peers().ChainState(id)
+		require.NoError(t, err)
+		status.HeadSlot = next
+		host.Peers().SetChainState(id, status)
+		_, err = retry(m, nil)
+		require.NoError(t, err)
+		require.Equal(t, next, queue.highestExpectedSlot)
+		var scheduled bool
+		for _, machine := range queue.smm.machines {
+			if machine.state == stateNew && machine.start <= next && next < machine.start.Add(queue.blocksFetcher.blocksPerSecond) {
+				scheduled = true
+			}
+		}
+		require.Equal(t, true, scheduled)
+	}
+}
+
 func TestBlocksQueue_onScheduleEvent(t *testing.T) {
 	blockBatchLimit := flags.Get().BlockBatchLimit
 	mc, p2p, _ := initializeTestServices(t, []types.Slot{}, []*peerData{})
@@ -750,42 +829,47 @@ func TestBlocksQueue_onProcessSkippedEvent(t *testing.T) {
 		}
 	})
 
-	t.Run("not the last machine - do nothing", func(t *testing.T) {
-		queue := newBlocksQueue(ctx, &blocksQueueConfig{
-			blocksFetcher:       fetcher,
-			chain:               mc,
-			highestExpectedSlot: types.Slot(blockBatchLimit),
-		})
+	t.Run("slow single peer does not invalidate earlier empty responses", func(t *testing.T) {
+		queue := newBlocksQueue(ctx, &blocksQueueConfig{blocksFetcher: fetcher, chain: mc})
+		empty := queue.smm.addStateMachine(2272)
+		later := queue.smm.addStateMachine(2464)
+		empty.setState(stateScheduled)
+		require.NoError(t, empty.trigger(eventDataReceived, &fetchRequestResponse{pid: "only-peer"}))
+		require.NoError(t, empty.trigger(eventTick, nil))
+		empty.updated = prysmTime.Now().Add(-30 * time.Second)
+		later.setState(stateScheduled)
+		require.NoError(t, empty.trigger(eventTick, nil))
+		require.Equal(t, stateSkipped, empty.state)
 
-		queue.smm.addStateMachine(256)
-		// Machine is not skipped for too long. Do not mark as new just yet.
-		queue.smm.machines[256].updated = prysmTime.Now().Add(-1 * (skippedMachineTimeout / 2))
-		queue.smm.machines[256].state = stateSkipped
-		queue.smm.addStateMachine(320)
-		queue.smm.machines[320].state = stateScheduled
-		handlerFn := queue.onProcessSkippedEvent(ctx)
-		updatedState, err := handlerFn(queue.smm.machines[256], nil)
-		assert.NoError(t, err)
-		assert.Equal(t, stateSkipped, updatedState)
+		proto := util.NewBeaconBlock()
+		proto.Block.Slot = 2481
+		block, err := blocks.NewSignedBeaconBlock(proto)
+		require.NoError(t, err)
+		require.NoError(t, later.trigger(eventDataReceived, &fetchRequestResponse{
+			pid: "only-peer", blocks: []interfaces.SignedBeaconBlock{block},
+		}))
+		require.NoError(t, later.trigger(eventTick, nil))
+		require.Equal(t, stateSent, later.state)
+		require.Equal(t, types.Slot(2481), (<-queue.fetchedData).blocks[0].Block().Slot())
 	})
 
-	t.Run("not the last machine - reset", func(t *testing.T) {
-		queue := newBlocksQueue(ctx, &blocksQueueConfig{
-			blocksFetcher:       fetcher,
-			chain:               mc,
-			highestExpectedSlot: types.Slot(blockBatchLimit),
-		})
-
-		queue.smm.addStateMachine(256)
-		// Machine is skipped for too long. Reset.
-		queue.smm.machines[256].updated = prysmTime.Now().Add(-1 * skippedMachineTimeout)
-		queue.smm.machines[256].state = stateSkipped
-		queue.smm.addStateMachine(320)
-		queue.smm.machines[320].state = stateScheduled
-		handlerFn := queue.onProcessSkippedEvent(ctx)
-		updatedState, err := handlerFn(queue.smm.machines[256], nil)
-		assert.NoError(t, err)
-		assert.Equal(t, stateNew, updatedState)
+	t.Run("checkpoint boundary with no block", func(t *testing.T) {
+		p := p2pt.NewTestP2P(t)
+		id := connectPeer(t, p, &peerData{finalizedEpoch: 5, headSlot: 250}, p.Peers())
+		state, err := p.Peers().ChainState(id)
+		require.NoError(t, err)
+		state.FinalizedRoot, err = mc.HeadRoot(ctx)
+		require.NoError(t, err)
+		p.Peers().SetChainState(id, state)
+		q := newBlocksQueue(ctx, &blocksQueueConfig{p2p: p, chain: mc, mode: modeStopOnFinalizedEpoch})
+		m := q.smm.addStateMachine(128)
+		m.setState(stateSkipped)
+		_, err = q.onProcessSkippedEvent(ctx)(m, nil)
+		require.ErrorIs(t, err, errNoRequiredPeers)
+		// A different advertised checkpoint must not cause an early handoff.
+		state.FinalizedRoot = make([]byte, 32)
+		p.Peers().SetChainState(id, state)
+		require.Equal(t, false, q.atFinalizedRoot(ctx, 5))
 	})
 
 	t.Run("not all machines are skipped", func(t *testing.T) {
@@ -955,7 +1039,7 @@ func TestBlocksQueue_onProcessSkippedEvent(t *testing.T) {
 			assert.Equal(t, true, ok)
 		}
 		// Assert highest expected slot is extended.
-		assert.Equal(t, types.Slot(blocksPerRequest*(lookaheadSteps+1)), queue.highestExpectedSlot)
+		assert.Equal(t, types.Slot(600), queue.highestExpectedSlot)
 	})
 }
 
@@ -1083,9 +1167,11 @@ func TestBlocksQueue_stuckInUnfavourableFork(t *testing.T) {
 	fetcher.rateLimiter = leakybucket.NewCollector(6400, 6400, 1*time.Second, false)
 
 	queue := newBlocksQueue(ctx, &blocksQueueConfig{
-		blocksFetcher:       fetcher,
-		chain:               mc,
-		highestExpectedSlot: types.Slot(len(chain2) - 1),
+		blocksFetcher: fetcher,
+		chain:         mc,
+		// Keep the search horizon beyond the contiguous window to exercise
+		// its failed forward probe as well as recovery by backtracking.
+		highestExpectedSlot: types.Slot(len(chain1) + lookaheadSteps*flags.Get().BlockBatchLimit),
 		mode:                modeNonConstrained,
 	})
 

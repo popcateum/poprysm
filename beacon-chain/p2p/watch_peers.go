@@ -9,7 +9,7 @@ import (
 
 // ensurePeerConnections will attempt to reestablish connection to the peers
 // if there are currently no connections to that peer.
-func ensurePeerConnections(ctx context.Context, h host.Host, peers ...string) {
+func (s *Service) ensurePeerConnections(peers ...string) {
 	if len(peers) == 0 {
 		return
 	}
@@ -23,9 +23,12 @@ func ensurePeerConnections(ctx context.Context, h host.Host, peers ...string) {
 			continue
 		}
 
-		c := h.Network().ConnsToPeer(peerInfo.ID)
+		if !s.Peers().IsReadyToDial(peerInfo.ID) || s.Peers().IsBad(peerInfo.ID) {
+			continue
+		}
+		c := s.host.Network().ConnsToPeer(peerInfo.ID)
 		if len(c) == 0 {
-			if err := connectWithTimeout(ctx, h, peerInfo); err != nil {
+			if err := connectWithTimeout(s.ctx, s.host, peerInfo); err != nil {
 				log.WithField("peer", peerInfo.ID).WithField("addrs", peerInfo.Addrs).WithError(err).Errorf("Failed to reconnect to peer")
 				continue
 			}
