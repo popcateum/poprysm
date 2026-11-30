@@ -1,7 +1,7 @@
 package p2p
 
 import (
-	"fmt"
+	"net"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/crypto"
@@ -12,32 +12,16 @@ import (
 	logTest "github.com/sirupsen/logrus/hooks/test"
 )
 
-// Test `verifyConnectivity` function by trying to connect to google.com (successfully)
-// and then by connecting to an unreachable IP and ensuring that a log is emitted
 func TestVerifyConnectivity(t *testing.T) {
-	params.SetupTestConfigCleanup(t)
 	hook := logTest.NewGlobal()
-	cases := []struct {
-		address              string
-		port                 uint
-		expectedConnectivity bool
-		name                 string
-	}{
-		{"142.250.68.46", 80, true, "Dialing a reachable IP: 142.250.68.46:80"}, // google.com
-		{"123.123.123.123", 19000, false, "Dialing an unreachable IP: 123.123.123.123:19000"},
-	}
-	for _, tc := range cases {
-		t.Run(fmt.Sprintf(tc.name),
-			func(t *testing.T) {
-				verifyConnectivity(tc.address, tc.port, "tcp")
-				logMessage := "IP address is not accessible"
-				if tc.expectedConnectivity {
-					require.LogsDoNotContain(t, hook, logMessage)
-				} else {
-					require.LogsContain(t, hook, logMessage)
-				}
-			})
-	}
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := uint(ln.Addr().(*net.TCPAddr).Port)
+	verifyConnectivity("127.0.0.1", port, "tcp")
+	require.LogsDoNotContain(t, hook, "IP address is not accessible")
+	require.NoError(t, ln.Close())
+	verifyConnectivity("127.0.0.1", port, "tcp")
+	require.LogsContain(t, hook, "IP address is not accessible")
 }
 
 func TestSerializeENR(t *testing.T) {

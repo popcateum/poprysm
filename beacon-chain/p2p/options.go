@@ -66,33 +66,34 @@ func (s *Service) buildOptions(ip net.IP, priKey *ecdsa.PrivateKey) []libp2p.Opt
 
 	options = append(options, libp2p.Security(noise.ID, noise.New))
 
-	if cfg.EnableUPnP {
+	if cfg.EnableUPnP && cfg.NoDiscovery {
 		options = append(options, libp2p.NATPortMap()) // Allow to use UPnP
 	}
-	if cfg.RelayNodeAddr != "" {
-		options = append(options, libp2p.AddrsFactory(withRelayAddrs(cfg.RelayNodeAddr)))
-	} else {
+	if cfg.RelayNodeAddr == "" {
 		// Disable relay if it has not been set.
 		options = append(options, libp2p.DisableRelay())
 	}
-	if cfg.HostAddress != "" {
+	// Use the same external TCP port for Identify and for the discovery ENR.
+	if cfg.HostAddress != "" || cfg.HostDNS != "" || cfg.RelayNodeAddr != "" || (cfg.EnableUPnP && !cfg.NoDiscovery) {
 		options = append(options, libp2p.AddrsFactory(func(addrs []ma.Multiaddr) []ma.Multiaddr {
-			external, err := MultiAddressBuilder(cfg.HostAddress, cfg.TCPPort)
-			if err != nil {
-				log.WithError(err).Error("Unable to create external multiaddress")
-			} else {
-				addrs = append(addrs, external)
+			ip, port := cfg.HostAddress, cfg.TCPPort
+			if mapped, ok := s.mappedAddr.Load().(*net.TCPAddr); ok {
+				ip, port = mapped.IP.String(), uint(mapped.Port)
 			}
-			return addrs
-		}))
-	}
-	if cfg.HostDNS != "" {
-		options = append(options, libp2p.AddrsFactory(func(addrs []ma.Multiaddr) []ma.Multiaddr {
-			external, err := ma.NewMultiaddr(fmt.Sprintf("/dns4/%s/tcp/%d", cfg.HostDNS, cfg.TCPPort))
-			if err != nil {
-				log.WithError(err).Error("Unable to create external multiaddress")
-			} else {
-				addrs = append(addrs, external)
+			if ip != "" {
+				addr, err := MultiAddressBuilder(ip, port)
+				if err == nil {
+					addrs = append(addrs, addr)
+				}
+			}
+			if cfg.HostDNS != "" {
+				addr, err := ma.NewMultiaddr(fmt.Sprintf("/dns4/%s/tcp/%d", cfg.HostDNS, port))
+				if err == nil {
+					addrs = append(addrs, addr)
+				}
+			}
+			if cfg.RelayNodeAddr != "" {
+				return withRelayAddrs(cfg.RelayNodeAddr)(addrs)
 			}
 			return addrs
 		}))

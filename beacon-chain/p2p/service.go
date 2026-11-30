@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ethereum/go-ethereum/p2p/enode"
@@ -60,6 +61,8 @@ var maxDialTimeout = params.BeaconNetworkConfig().RespTimeout
 
 // Service for managing peer to peer (p2p) networking.
 type Service struct {
+	mappedAddr            atomic.Value // *net.TCPAddr
+	mappingWG             sync.WaitGroup
 	started               bool
 	isPreGenesis          bool
 	pingMethod            func(ctx context.Context, id peer.ID) error
@@ -199,13 +202,13 @@ func (s *Service) Start() {
 			s.startupErr = err
 			return
 		}
+		s.dv5Listener = listener
 		err = s.connectToBootnodes()
 		if err != nil {
 			log.WithError(err).Error("Could not add bootnode to the exclusion list")
 			s.startupErr = err
 			return
 		}
-		s.dv5Listener = listener
 		go s.listenForNewNodes()
 	}
 
@@ -264,7 +267,8 @@ func (s *Service) Start() {
 
 // Stop the p2p service and terminate all peer connections.
 func (s *Service) Stop() error {
-	defer s.cancel()
+	s.cancel()
+	s.mappingWG.Wait()
 	s.started = false
 	if s.dv5Listener != nil {
 		s.dv5Listener.Close()
@@ -451,11 +455,9 @@ func (s *Service) connectWithPeer(ctx context.Context, info peer.AddrInfo) error
 	}
 	ctx, cancel := context.WithTimeout(ctx, maxDialTimeout)
 	defer cancel()
-	if err := s.host.Connect(ctx, info); err != nil {
-		s.Peers().Scorers().BadResponsesScorer().Increment(info.ID)
-		return err
-	}
-	return nil
+	// Discovery and libp2p back off failed dials. An unreachable old port is
+	// not an invalid protocol response from this identity at its new address.
+	return s.host.Connect(ctx, info)
 }
 
 func (s *Service) connectToBootnodes() error {

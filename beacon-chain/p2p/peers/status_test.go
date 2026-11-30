@@ -548,47 +548,50 @@ func TestPrune(t *testing.T) {
 	assert.ErrorContains(t, "peer unknown", err)
 }
 
-func TestPeerIPTracker(t *testing.T) {
-	resetCfg := features.InitWithReset(&features.Flags{
-		EnablePeerScorer: false,
-	})
-	defer resetCfg()
-	maxBadResponses := 2
-	p := peers.NewStatus(context.Background(), &peers.StatusConfig{
-		PeerLimit: 30,
-		ScorerParams: &scorers.Config{
-			BadResponsesScorerConfig: &scorers.BadResponsesScorerConfig{
-				Threshold: maxBadResponses,
-			},
-		},
-	})
-
-	badIP := "211.227.218.116"
-	var badPeers []peer.ID
-	for i := 0; i < peers.ColocationLimit+10; i++ {
-		port := strconv.Itoa(3000 + i)
-		addr, err := ma.NewMultiaddr("/ip4/" + badIP + "/tcp/" + port)
-		if err != nil {
-			t.Fatal(err)
+func TestIPConnectionLimit(t *testing.T) {
+	p := peers.NewStatus(context.Background(), &peers.StatusConfig{PeerLimit: 100, ScorerParams: &scorers.Config{}})
+	require.Equal(t, 80, p.InboundLimit())
+	var ids []peer.ID
+	observed := make(map[peer.ID]ma.Multiaddr)
+	for i := 0; i < 12; i++ {
+		addr, err := ma.NewMultiaddr("/ip4/192.0.2.1/tcp/" + strconv.Itoa(3000+i))
+		require.NoError(t, err)
+		id := createPeer(t, p, ma.StringCast("/ip4/198.51.100.1/tcp/9000"), network.DirUnknown, peers.PeerDisconnected)
+		observed[id] = addr
+		ids = append(ids, id)
+	}
+	// Leave four established connections. Concurrent handshakes compete for exactly one slot.
+	for _, id := range ids[:4] {
+		require.Equal(t, true, p.TryConnecting(id, observed[id], network.DirInbound))
+		p.SetConnectionState(id, peers.PeerConnected)
+	}
+	admitted := make(chan bool, 8)
+	for _, id := range ids[4:] {
+		go func(id peer.ID) { admitted <- p.TryConnecting(id, observed[id], network.DirInbound) }(id)
+	}
+	count := 0
+	for range ids[4:] {
+		if <-admitted {
+			count++
 		}
-		badPeers = append(badPeers, createPeer(t, p, addr, network.DirUnknown, peerdata.PeerConnectionState(ethpb.ConnectionState_DISCONNECTED)))
 	}
-	for _, pr := range badPeers {
-		assert.Equal(t, true, p.IsBad(pr), "peer with bad ip is not bad")
+	require.Equal(t, 1, count)
+	for _, id := range ids[:4] {
+		state, err := p.ConnectionState(id)
+		require.NoError(t, err)
+		require.Equal(t, peers.PeerConnected, state)
+		require.Equal(t, false, p.IsBad(id))
 	}
-
-	// Add in bad peers, so that our records are trimmed out
-	// from the peer store.
-	for i := 0; i < p.MaxPeerLimit()+100; i++ {
-		// Peer added to peer handler.
-		pid := addPeer(t, p, peers.PeerDisconnected)
-		p.Scorers().BadResponsesScorer().Increment(pid)
+	other := createPeer(t, p, ma.StringCast("/ip4/192.0.2.2/tcp/4000"), network.DirInbound, peers.PeerDisconnected)
+	require.Equal(t, true, p.TryConnecting(other, ma.StringCast("/ip4/192.0.2.2/tcp/4000"), network.DirOutbound))
+	p.SetConnectionState(ids[0], peers.PeerDisconnected)
+	for _, id := range ids[4:] {
+		if !p.IsActive(id) {
+			require.Equal(t, true, p.TryConnecting(id, observed[id], network.DirInbound))
+			return
+		}
 	}
-	p.Prune()
-
-	for _, pr := range badPeers {
-		assert.Equal(t, false, p.IsBad(pr), "peer with good ip is regarded as bad")
-	}
+	t.Fatal("expected an excess peer to retry")
 }
 
 func TestTrimmedOrderedPeers(t *testing.T) {

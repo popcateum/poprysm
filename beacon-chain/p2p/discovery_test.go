@@ -230,24 +230,21 @@ func TestStaticPeering_PeersAreAdded(t *testing.T) {
 }
 
 func TestHostIsResolved(t *testing.T) {
-	// As defined in RFC 2606 , example.org is a
-	// reserved example domain name.
-	exampleHost := "example.org"
-	exampleIP := "93.184.216.34"
-
-	s := &Service{
-		cfg: &Config{
-			HostDNS: exampleHost,
-		},
-		genesisTime:           time.Now(),
-		genesisValidatorsRoot: bytesutil.PadTo([]byte{'A'}, 32),
+	const hostname = "localhost"
+	resolved, err := net.LookupIP(hostname)
+	require.NoError(t, err)
+	_, key := createAddrAndPrivKey(t)
+	// Keep the initial address in the same family as the resolver result.
+	ip := net.ParseIP("192.0.2.1")
+	if resolved[0].To4() == nil {
+		ip = net.ParseIP("2001:db8::1")
 	}
-	ip, key := createAddrAndPrivKey(t)
+	s := &Service{cfg: &Config{HostDNS: hostname}, genesisTime: time.Now(), genesisValidatorsRoot: make([]byte, 32)}
 	list, err := s.createListener(ip, key)
 	require.NoError(t, err)
+	defer list.Close()
+	assert.Equal(t, true, list.Self().IP().Equal(resolved[0]))
 
-	newIP := list.Self().IP()
-	assert.Equal(t, exampleIP, newIP.String(), "Did not resolve to expected IP")
 }
 
 func TestInboundPeerLimit(t *testing.T) {

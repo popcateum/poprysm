@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"net"
+	"strconv"
 	"time"
 
 	"github.com/ethereum/go-ethereum/p2p/discover"
@@ -162,11 +163,20 @@ func (s *Service) createListener(
 		return nil, errors.Wrap(err, "could not listen to UDP")
 	}
 
+	tcpPort := int(s.cfg.TCPPort)
+	if tcpPort == 0 && s.host != nil {
+		for _, addr := range s.host.Network().ListenAddresses() {
+			if value, err := addr.ValueForProtocol(ma.P_TCP); err == nil {
+				tcpPort, _ = strconv.Atoi(value)
+				break
+			}
+		}
+	}
 	localNode, err := s.createLocalNode(
 		privKey,
 		ipAddr,
-		int(s.cfg.UDPPort),
-		int(s.cfg.TCPPort),
+		conn.LocalAddr().(*net.UDPAddr).Port,
+		tcpPort,
 	)
 	if err != nil {
 		return nil, errors.Wrap(err, "could not create local node")
@@ -205,9 +215,17 @@ func (s *Service) createListener(
 		dv5Cfg.Bootnodes = append(dv5Cfg.Bootnodes, bootNode)
 	}
 
+	inside := mappedEndpoint{localNode.Node().IP(), tcpPort, conn.LocalAddr().(*net.UDPAddr).Port}
 	listener, err := discover.ListenV5(conn, localNode, dv5Cfg)
 	if err != nil {
 		return nil, errors.Wrap(err, "could not listen to discV5")
+	}
+	if s.cfg.EnableUPnP && !s.cfg.NoDiscovery {
+		s.mappingWG.Add(1)
+		go func() {
+			defer s.mappingWG.Done()
+			s.maintainPortMappings(s.ctx, listener, inside, discoverPortGateway, 30*time.Second)
+		}()
 	}
 	return listener, nil
 }
