@@ -2,19 +2,18 @@ package beacon
 
 import (
 	"context"
-	"fmt"
 
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/helpers"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/time"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/time/slots"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/helpers"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/time/slots"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
+// Deprecated: The gRPC API will remain the default and fully supported through v8 (expected in 2026) but will be eventually removed in favor of REST API.
+//
 // ListBeaconCommittees for a given epoch.
 //
 // If no filter criteria is specified, the response returns
@@ -24,7 +23,7 @@ func (bs *Server) ListBeaconCommittees(
 	req *ethpb.ListCommitteesRequest,
 ) (*ethpb.BeaconCommittees, error) {
 	currentSlot := bs.GenesisTimeFetcher.CurrentSlot()
-	var requestedSlot types.Slot
+	var requestedSlot primitives.Slot
 	switch q := req.QueryFilter.(type) {
 	case *ethpb.ListCommitteesRequest_Epoch:
 		startSlot, err := slots.EpochStart(q.Epoch)
@@ -68,8 +67,8 @@ func (bs *Server) ListBeaconCommittees(
 
 func (bs *Server) retrieveCommitteesForEpoch(
 	ctx context.Context,
-	epoch types.Epoch,
-) (SlotToCommiteesMap, []types.ValidatorIndex, error) {
+	epoch primitives.Epoch,
+) (SlotToCommiteesMap, []primitives.ValidatorIndex, error) {
 	startSlot, err := slots.EpochStart(epoch)
 	if err != nil {
 		return nil, nil, err
@@ -99,49 +98,12 @@ func (bs *Server) retrieveCommitteesForEpoch(
 	return committeesListsBySlot, activeIndices, nil
 }
 
-// retrieveCommitteesForRoot uses the provided state root to get the current epoch committees.
-// Note: This function is always recommended over retrieveCommitteesForEpoch as states are
-// retrieved from the DB for this function, rather than generated.
-func (bs *Server) retrieveCommitteesForRoot(
-	ctx context.Context,
-	root []byte,
-) (SlotToCommiteesMap, []types.ValidatorIndex, error) {
-	requestedState, err := bs.StateGen.StateByRoot(ctx, bytesutil.ToBytes32(root))
-	if err != nil {
-		return nil, nil, status.Error(codes.Internal, fmt.Sprintf("Could not get state: %v", err))
-	}
-	epoch := time.CurrentEpoch(requestedState)
-	seed, err := helpers.Seed(requestedState, epoch, params.BeaconConfig().DomainBeaconAttester)
-	if err != nil {
-		return nil, nil, status.Error(codes.Internal, "Could not get seed")
-	}
-	activeIndices, err := helpers.ActiveValidatorIndices(ctx, requestedState, epoch)
-	if err != nil {
-		return nil, nil, status.Error(codes.Internal, "Could not get active indices")
-	}
-
-	startSlot, err := slots.EpochStart(epoch)
-	if err != nil {
-		return nil, nil, err
-	}
-	committeesListsBySlot, err := computeCommittees(ctx, startSlot, activeIndices, seed)
-	if err != nil {
-		return nil, nil, status.Errorf(
-			codes.InvalidArgument,
-			"Could not compute committees for epoch %d: %v",
-			epoch,
-			err,
-		)
-	}
-	return committeesListsBySlot, activeIndices, nil
-}
-
 // Compute committees given a start slot, active validator indices, and
 // the attester seeds value.
 func computeCommittees(
 	ctx context.Context,
-	startSlot types.Slot,
-	activeIndices []types.ValidatorIndex,
+	startSlot primitives.Slot,
+	activeIndices []primitives.ValidatorIndex,
 	attesterSeed [32]byte,
 ) (SlotToCommiteesMap, error) {
 	committeesListsBySlot := make(SlotToCommiteesMap, params.BeaconConfig().SlotsPerEpoch)
@@ -155,7 +117,7 @@ func computeCommittees(
 		}
 		committeeItems := make([]*ethpb.BeaconCommittees_CommitteeItem, countAtSlot)
 		for committeeIndex := uint64(0); committeeIndex < countAtSlot; committeeIndex++ {
-			committee, err := helpers.BeaconCommittee(ctx, activeIndices, attesterSeed, slot, types.CommitteeIndex(committeeIndex))
+			committee, err := helpers.BeaconCommittee(ctx, activeIndices, attesterSeed, slot, primitives.CommitteeIndex(committeeIndex))
 			if err != nil {
 				return nil, status.Errorf(
 					codes.Internal,
@@ -176,7 +138,7 @@ func computeCommittees(
 }
 
 // SlotToCommiteesMap represents <slot, CommitteeList> map.
-type SlotToCommiteesMap map[types.Slot]*ethpb.BeaconCommittees_CommitteesList
+type SlotToCommiteesMap map[primitives.Slot]*ethpb.BeaconCommittees_CommitteesList
 
 // SlotToUint64 updates map keys to slots (workaround which will be unnecessary if we can cast
 // map<uint64, CommitteesList> correctly in beacon_chain.proto)

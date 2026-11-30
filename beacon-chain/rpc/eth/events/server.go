@@ -4,18 +4,27 @@
 package events
 
 import (
-	"context"
+	"time"
 
-	blockfeed "github.com/prysmaticlabs/prysm/v3/beacon-chain/core/feed/block"
-	opfeed "github.com/prysmaticlabs/prysm/v3/beacon-chain/core/feed/operation"
-	statefeed "github.com/prysmaticlabs/prysm/v3/beacon-chain/core/feed/state"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/blockchain"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/cache"
+	opfeed "github.com/OffchainLabs/prysm/v7/beacon-chain/core/feed/operation"
+	statefeed "github.com/OffchainLabs/prysm/v7/beacon-chain/core/feed/state"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/db"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state/stategen"
 )
 
-// Server defines a server implementation of the gRPC events service,
+// Server defines a server implementation of the http events service,
 // providing RPC endpoints to subscribe to events from the beacon node.
 type Server struct {
-	Ctx               context.Context
-	StateNotifier     statefeed.Notifier
-	BlockNotifier     blockfeed.Notifier
-	OperationNotifier opfeed.Notifier
+	StateNotifier            statefeed.Notifier
+	OperationNotifier        opfeed.Notifier
+	HeadFetcher              blockchain.HeadFetcher
+	ChainInfoFetcher         blockchain.ChainInfoFetcher
+	ProposerPreferencesCache *cache.ProposerPreferencesCache
+	BeaconDB                 db.HeadAccessDatabase
+	KeepAliveInterval        time.Duration
+	EventFeedDepth           int
+	EventWriteTimeout        time.Duration
+	StateGen                 stategen.StateManager
 }

@@ -3,18 +3,21 @@
 // For example, one can specify a filter query for data by start epoch + end epoch + shard
 // for attestations, build a filter as follows, and respond to it accordingly:
 //
-//   f := filters.NewFilter().SetStartEpoch(3).SetEndEpoch(5)
-//   for k, v := range f.Filters() {
-//       switch k {
-//       case filters.StartEpoch:
-//          // Verify data matches filter criteria...
-//       case filters.EndEpoch:
-//          // Verify data matches filter criteria...
-//       }
-//   }
+//	f := filters.NewFilter().SetStartEpoch(3).SetEndEpoch(5)
+//	for k, v := range f.Filters() {
+//	    switch k {
+//	    case filters.StartEpoch:
+//	       // Verify data matches filter criteria...
+//	    case filters.EndEpoch:
+//	       // Verify data matches filter criteria...
+//	    }
+//	}
 package filters
 
-import types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
+import (
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/pkg/errors"
+)
 
 // FilterType defines an enum which is used as the keys in a map that tracks
 // set attribute filters for data as part of the `FilterQuery` struct type.
@@ -45,24 +48,48 @@ const (
 	SlotStep
 )
 
+// SlotRoot is the slot and root of a single block.
+type SlotRoot struct {
+	Slot primitives.Slot
+	Root [32]byte
+}
+
+// AncestryQuery is a special query that describes a chain of blocks that satisfies the invariant of:
+// blocks[n].parent_root == blocks[n-1].root.
+type AncestryQuery struct {
+	// Slot of oldest to return.
+	Earliest primitives.Slot
+	// Descendent that all ancestors in chain must descend from.
+	Descendent SlotRoot
+	set        bool
+}
+
+func (aq AncestryQuery) Span() primitives.Slot {
+	if aq.Earliest > aq.Descendent.Slot {
+		return 0
+	}
+	return (aq.Descendent.Slot - aq.Earliest) + 1 // +1 to include upper bound
+}
+
 // QueryFilter defines a generic interface for type-asserting
 // specific filters to use in querying DB objects.
 type QueryFilter struct {
-	queries map[FilterType]interface{}
+	queries  map[FilterType]any
+	ancestry AncestryQuery
 }
 
 // NewFilter instantiates a new QueryFilter type used to build filters for
 // certain Ethereum data types by attribute.
 func NewFilter() *QueryFilter {
 	return &QueryFilter{
-		queries: make(map[FilterType]interface{}),
+		queries: make(map[FilterType]any),
 	}
 }
 
 // Filters returns and underlying map of FilterType to interface{}, giving us
 // a copy of the currently set filters which can then be iterated over and type
 // asserted for use anywhere.
-func (q *QueryFilter) Filters() map[FilterType]interface{} {
+func (q *QueryFilter) Filters() map[FilterType]any {
 	return q.queries
 }
 
@@ -91,37 +118,37 @@ func (q *QueryFilter) SetTargetRoot(val []byte) *QueryFilter {
 }
 
 // SetSourceEpoch enables filtering by the source epoch data attribute of an object.
-func (q *QueryFilter) SetSourceEpoch(val types.Epoch) *QueryFilter {
+func (q *QueryFilter) SetSourceEpoch(val primitives.Epoch) *QueryFilter {
 	q.queries[SourceEpoch] = val
 	return q
 }
 
 // SetTargetEpoch enables filtering by the target epoch data attribute of an object.
-func (q *QueryFilter) SetTargetEpoch(val types.Epoch) *QueryFilter {
+func (q *QueryFilter) SetTargetEpoch(val primitives.Epoch) *QueryFilter {
 	q.queries[TargetEpoch] = val
 	return q
 }
 
 // SetStartSlot enables filtering by all the items that begin at a slot (inclusive).
-func (q *QueryFilter) SetStartSlot(val types.Slot) *QueryFilter {
+func (q *QueryFilter) SetStartSlot(val primitives.Slot) *QueryFilter {
 	q.queries[StartSlot] = val
 	return q
 }
 
 // SetEndSlot enables filtering by all the items that end at a slot (inclusive).
-func (q *QueryFilter) SetEndSlot(val types.Slot) *QueryFilter {
+func (q *QueryFilter) SetEndSlot(val primitives.Slot) *QueryFilter {
 	q.queries[EndSlot] = val
 	return q
 }
 
 // SetStartEpoch enables filtering by the StartEpoch attribute of an object (inclusive).
-func (q *QueryFilter) SetStartEpoch(val types.Epoch) *QueryFilter {
+func (q *QueryFilter) SetStartEpoch(val primitives.Epoch) *QueryFilter {
 	q.queries[StartEpoch] = val
 	return q
 }
 
 // SetEndEpoch enables filtering by the EndEpoch attribute of an object (inclusive).
-func (q *QueryFilter) SetEndEpoch(val types.Epoch) *QueryFilter {
+func (q *QueryFilter) SetEndEpoch(val primitives.Epoch) *QueryFilter {
 	q.queries[EndEpoch] = val
 	return q
 }
@@ -131,4 +158,43 @@ func (q *QueryFilter) SetEndEpoch(val types.Epoch) *QueryFilter {
 func (q *QueryFilter) SetSlotStep(val uint64) *QueryFilter {
 	q.queries[SlotStep] = val
 	return q
+}
+
+// SimpleSlotRange returns the start and end slot of a query filter if it is a simple slot range query.
+// A simple slot range query is one where the filter only contains a start slot and an end slot.
+// If the query is not a simple slot range query, the bool return value will be false.
+func (q *QueryFilter) SimpleSlotRange() (primitives.Slot, primitives.Slot, bool) {
+	if len(q.queries) != 2 || q.queries[StartSlot] == nil || q.queries[EndSlot] == nil {
+		return 0, 0, false
+	}
+	start, ok := q.queries[StartSlot].(primitives.Slot)
+	if !ok {
+		return 0, 0, false
+	}
+	end, ok := q.queries[EndSlot].(primitives.Slot)
+	if !ok {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+// SetAncestryQuery sets the filter to be an ancestryQuery. Note that this filter type is exclusive with
+// other filters, so call ing GetAncestryQuery will return an error if other values are set.
+func (q *QueryFilter) SetAncestryQuery(aq AncestryQuery) *QueryFilter {
+	aq.set = true
+	q.ancestry = aq
+	return q
+}
+
+func (q *QueryFilter) GetAncestryQuery() (AncestryQuery, error) {
+	if !q.ancestry.set {
+		return q.ancestry, ErrNotSet
+	}
+	if len(q.queries) > 0 {
+		return q.ancestry, errors.Wrap(ErrIncompatibleFilters, "AncestryQuery cannot be combined with other filters")
+	}
+	if q.ancestry.Earliest > q.ancestry.Descendent.Slot {
+		return q.ancestry, errors.Wrap(ErrInvalidQuery, "descendent slot must come after earliest slot")
+	}
+	return q.ancestry, nil
 }

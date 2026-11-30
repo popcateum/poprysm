@@ -1,30 +1,52 @@
 package proxy
 
 import (
-	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
+	pb "github.com/OffchainLabs/prysm/v7/proto/engine/v1"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/rpc"
-	"github.com/prysmaticlabs/prysm/v3/crypto/rand"
-	pb "github.com/prysmaticlabs/prysm/v3/proto/engine/v1"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
 	"github.com/sirupsen/logrus"
 	logTest "github.com/sirupsen/logrus/hooks/test"
 )
+
+// freePort returns a TCP port on which nothing listens, as picked by the OS.
+func freePort(t *testing.T) int {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+
+	port := l.Addr().(*net.TCPAddr).Port
+	require.NoError(t, l.Close())
+
+	return port
+}
+
+// waitForProxy waits until the proxy accepts connections.
+func waitForProxy(t *testing.T, proxy *Proxy) {
+	require.Eventually(t, func() bool {
+		conn, err := net.Dial("tcp", proxy.Address())
+		if err != nil {
+			return false
+		}
+
+		require.NoError(t, conn.Close())
+		return true
+	}, 5*time.Second, 10*time.Millisecond, "Proxy is not listening")
+}
 
 func TestProxy(t *testing.T) {
 	t.Run("fails to proxy if destination is down", func(t *testing.T) {
 		logger := logrus.New()
 		hook := logTest.NewLocal(logger)
-		ctx := context.Background()
-		r := rand.NewGenerator()
+		ctx := t.Context()
 		proxy, err := New(
-			WithPort(r.Intn(50000)),
+			WithPort(freePort(t)),
 			WithDestinationAddress("http://localhost:43239"), // Nothing running at destination server.
 			WithLogger(logger),
 		)
@@ -34,7 +56,7 @@ func TestProxy(t *testing.T) {
 				t.Log(err)
 			}
 		}()
-		time.Sleep(time.Millisecond * 100)
+		waitForProxy(t, proxy)
 
 		rpcClient, err := rpc.DialHTTP("http://" + proxy.Address())
 		require.NoError(t, err)
@@ -46,8 +68,7 @@ func TestProxy(t *testing.T) {
 		require.LogsContain(t, hook, "Could not forward request to destination server")
 	})
 	t.Run("properly proxies request/response", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
+		ctx := t.Context()
 
 		wantDestinationResponse := &pb.ForkchoiceState{
 			HeadBlockHash:      []byte("foo"),
@@ -58,9 +79,8 @@ func TestProxy(t *testing.T) {
 		defer srv.Close()
 
 		// Destination address server responds to JSON-RPC requests.
-		r := rand.NewGenerator()
 		proxy, err := New(
-			WithPort(r.Intn(50000)),
+			WithPort(freePort(t)),
 			WithDestinationAddress(srv.URL),
 		)
 		require.NoError(t, err)
@@ -69,7 +89,7 @@ func TestProxy(t *testing.T) {
 				t.Log(err)
 			}
 		}()
-		time.Sleep(time.Millisecond * 100)
+		waitForProxy(t, proxy)
 
 		// Dials the proxy.
 		rpcClient, err := rpc.DialHTTP("http://" + proxy.Address())
@@ -86,8 +106,7 @@ func TestProxy(t *testing.T) {
 
 func TestProxy_CustomInterceptors(t *testing.T) {
 	t.Run("only intercepts engine API methods", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
+		ctx := t.Context()
 
 		type syncingResponse struct {
 			Syncing bool `json:"syncing"`
@@ -98,9 +117,8 @@ func TestProxy_CustomInterceptors(t *testing.T) {
 		defer srv.Close()
 
 		// Destination address server responds to JSON-RPC requests.
-		r := rand.NewGenerator()
 		proxy, err := New(
-			WithPort(r.Intn(50000)),
+			WithPort(freePort(t)),
 			WithDestinationAddress(srv.URL),
 		)
 		require.NoError(t, err)
@@ -109,14 +127,14 @@ func TestProxy_CustomInterceptors(t *testing.T) {
 				t.Log(err)
 			}
 		}()
-		time.Sleep(time.Millisecond * 100)
+		waitForProxy(t, proxy)
 
 		method := "eth_syncing"
 
 		// RPC method to intercept.
 		proxy.AddRequestInterceptor(
 			method,
-			func() interface{} {
+			func() any {
 				return &syncingResponse{Syncing: false}
 			}, // Custom response.
 			func() bool {
@@ -138,8 +156,7 @@ func TestProxy_CustomInterceptors(t *testing.T) {
 		require.DeepEqual(t, wantDestinationResponse, proxyResult)
 	})
 	t.Run("only intercepts if trigger function returns true", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
+		ctx := t.Context()
 
 		type engineResponse struct {
 			BlockHash common.Hash `json:"blockHash"`
@@ -150,9 +167,8 @@ func TestProxy_CustomInterceptors(t *testing.T) {
 		defer srv.Close()
 
 		// Destination address server responds to JSON-RPC requests.
-		r := rand.NewGenerator()
 		proxy, err := New(
-			WithPort(r.Intn(50000)),
+			WithPort(freePort(t)),
 			WithDestinationAddress(srv.URL),
 		)
 		require.NoError(t, err)
@@ -161,12 +177,12 @@ func TestProxy_CustomInterceptors(t *testing.T) {
 				t.Log(err)
 			}
 		}()
-		time.Sleep(time.Millisecond * 100)
+		waitForProxy(t, proxy)
 
 		method := "engine_newPayloadV1"
 
 		// RPC method to intercept.
-		wantInterceptedResponse := func() interface{} {
+		wantInterceptedResponse := func() any {
 			return &engineResponse{BlockHash: common.BytesToHash([]byte("bar"))}
 		}
 		conditional := false
@@ -206,8 +222,7 @@ func TestProxy_CustomInterceptors(t *testing.T) {
 		require.DeepEqual(t, wantInterceptedResponse(), proxyResult)
 	})
 	t.Run("triggers interceptor response correctly", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
+		ctx := t.Context()
 
 		type engineResponse struct {
 			BlockHash common.Hash `json:"blockHash"`
@@ -218,9 +233,8 @@ func TestProxy_CustomInterceptors(t *testing.T) {
 		defer srv.Close()
 
 		// Destination address server responds to JSON-RPC requests.
-		r := rand.NewGenerator()
 		proxy, err := New(
-			WithPort(r.Intn(50000)),
+			WithPort(freePort(t)),
 			WithDestinationAddress(srv.URL),
 		)
 		require.NoError(t, err)
@@ -229,12 +243,12 @@ func TestProxy_CustomInterceptors(t *testing.T) {
 				t.Log(err)
 			}
 		}()
-		time.Sleep(time.Millisecond * 100)
+		waitForProxy(t, proxy)
 
 		method := "engine_newPayloadV1"
 
 		// RPC method to intercept.
-		wantInterceptedResponse := func() interface{} {
+		wantInterceptedResponse := func() any {
 			return &engineResponse{BlockHash: common.BytesToHash([]byte("bar"))}
 		}
 		proxy.AddRequestInterceptor(
@@ -300,13 +314,13 @@ func Test_isEngineAPICall(t *testing.T) {
 	}
 }
 
-func destinationServerSetup(t *testing.T, response interface{}) *httptest.Server {
+func destinationServerSetup(t *testing.T, response any) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		defer func() {
 			require.NoError(t, r.Body.Close())
 		}()
-		resp := map[string]interface{}{
+		resp := map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
 			"result":  response,

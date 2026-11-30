@@ -4,9 +4,13 @@ go_library(
     name = "go_default_library",
     srcs = [
         "beacon_block.go",
+        "execution_payload_envelope.go",
+        "light_client.go",
+        "signed_execution_payload_bid.go",
         "utils.go",
+        "validator.go",
     ],
-    importpath = "github.com/prysmaticlabs/prysm/v3/consensus-types/interfaces",
+    importpath = "github.com/OffchainLabs/prysm/v7/consensus-types/interfaces",
     visibility = ["//visibility:public"],
     deps = [
         "//config/fieldparams:go_default_library",
@@ -14,8 +18,9 @@ go_library(
         "//proto/engine/v1:go_default_library",
         "//proto/prysm/v1alpha1:go_default_library",
         "//proto/prysm/v1alpha1/validator-client:go_default_library",
+        "@com_github_offchainlabs_methodical_ssz//ssz:go_default_library",
         "@com_github_pkg_errors//:go_default_library",
-        "@com_github_prysmaticlabs_fastssz//:go_default_library",
+        "@com_github_prysmaticlabs_go_bitfield//:go_default_library",
         "@org_golang_google_protobuf//proto:go_default_library",
     ],
 )

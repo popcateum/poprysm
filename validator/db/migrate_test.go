@@ -4,10 +4,10 @@ import (
 	"flag"
 	"testing"
 
-	"github.com/prysmaticlabs/prysm/v3/cmd"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	dbtest "github.com/prysmaticlabs/prysm/v3/validator/db/testing"
+	"github.com/OffchainLabs/prysm/v7/cmd"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	dbtest "github.com/OffchainLabs/prysm/v7/validator/db/testing"
 	"github.com/urfave/cli/v2"
 )
 
@@ -21,8 +21,12 @@ func TestMigrateUp_NoDBFound(t *testing.T) {
 	assert.ErrorContains(t, "No validator db found at path", err)
 }
 
+// TestMigrateUp_OK tests that a migration up is successful.
+// Migration is not needed nor supported for minimal slashing protection database.
+// This, it is tested only for complete slashing protection database.
 func TestMigrateUp_OK(t *testing.T) {
-	validatorDB := dbtest.SetupDB(t, nil)
+	isSlashingProtectionMinimal := false
+	validatorDB := dbtest.SetupDB(t, t.TempDir(), nil, isSlashingProtectionMinimal)
 	dbPath := validatorDB.DatabasePath()
 	require.NoError(t, validatorDB.Close())
 	app := cli.App{}
@@ -43,8 +47,12 @@ func TestMigrateDown_NoDBFound(t *testing.T) {
 	assert.ErrorContains(t, "No validator db found at path", err)
 }
 
+// TestMigrateUp_OK tests that a migration down is successful.
+// Migration is not needed nor supported for minimal slashing protection database.
+// This, it is tested only for complete slashing protection database.
 func TestMigrateDown_OK(t *testing.T) {
-	validatorDB := dbtest.SetupDB(t, nil)
+	isSlashingProtectionMinimal := false
+	validatorDB := dbtest.SetupDB(t, t.TempDir(), nil, isSlashingProtectionMinimal)
 	dbPath := validatorDB.DatabasePath()
 	require.NoError(t, validatorDB.Close())
 	app := cli.App{}

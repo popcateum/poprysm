@@ -1,4 +1,5 @@
-/**
+/*
+*
 Tool for replaying http requests from a file of base64 encoded, line-delimited
 Go http raw requests. Credits to https://gist.github.com/kasey/c9e663eae5baebbf8fbe548c2b1d961b.
 */
@@ -15,6 +16,7 @@ import (
 	"os"
 	"path"
 
+	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -41,7 +43,7 @@ func main() {
 	lr := bufio.NewReader(f)
 	for {
 		line, err := lr.ReadBytes([]byte("\n")[0])
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			os.Exit(0)
 		}
 		if err != nil {

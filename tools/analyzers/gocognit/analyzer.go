@@ -25,7 +25,8 @@ var Analyzer = &analysis.Analyzer{
 // Recommended thresholds according to the 2008 presentation titled
 // "Software Quality Metrics to Identify Risk" by Thomas McCabe Jr.
 //
-//  1 - 10 Simple procedure, little risk
+//	1 - 10 Simple procedure, little risk
+//
 // 11 - 20 More complex, moderate risk
 // 21 - 50 Complex, high risk
 // > 50 Untestable code, very high risk
@@ -33,7 +34,7 @@ var Analyzer = &analysis.Analyzer{
 // This threshold should be lowered to 50 over time.
 const over = 100
 
-func run(pass *analysis.Pass) (interface{}, error) {
+func run(pass *analysis.Pass) (any, error) {
 	inspectResult, ok := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	if !ok {
 		return nil, errors.New("analyzer is not type *inspector.Inspector")

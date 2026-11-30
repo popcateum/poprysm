@@ -1,21 +1,23 @@
 package blocks
 
 import (
-	"fmt"
-
+	field_params "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/interfaces"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	enginev1 "github.com/OffchainLabs/prysm/v7/proto/engine/v1"
+	eth "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
 	"github.com/pkg/errors"
-	field_params "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/interfaces"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	engine "github.com/prysmaticlabs/prysm/v3/proto/engine/v1"
-	eth "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/runtime/version"
 )
 
 var (
-	_ = interfaces.SignedBeaconBlock(&SignedBeaconBlock{})
-	_ = interfaces.BeaconBlock(&BeaconBlock{})
-	_ = interfaces.BeaconBlockBody(&BeaconBlockBody{})
+	_ = interfaces.ReadOnlySignedBeaconBlock(&SignedBeaconBlock{})
+	_ = interfaces.ReadOnlyBeaconBlock(&BeaconBlock{})
+	_ = interfaces.ReadOnlyBeaconBlockBody(&BeaconBlockBody{})
+)
+
+var (
+	errPayloadWrongType       = errors.New("execution payload has wrong type")
+	errPayloadHeaderWrongType = errors.New("execution payload header has wrong type")
 )
 
 const (
@@ -24,40 +26,52 @@ const (
 )
 
 var (
-	// ErrUnsupportedGetter is returned when a getter access is not supported for a specific beacon block version.
-	ErrUnsupportedGetter = errors.New("unsupported getter")
 	// ErrUnsupportedVersion for beacon block methods.
-	ErrUnsupportedVersion = errors.New("unsupported beacon block version")
-	// ErrNilObjectWrapped is returned in a constructor when the underlying object is nil.
-	ErrNilObjectWrapped      = errors.New("attempted to wrap nil object")
+	ErrUnsupportedVersion    = errors.New("unsupported beacon block version")
+	errNilBlob               = errors.New("received nil blob sidecar")
+	errNilDataColumn         = errors.New("received nil data column sidecar")
 	errNilBlock              = errors.New("received nil beacon block")
 	errNilBlockBody          = errors.New("received nil beacon block body")
 	errIncorrectBlockVersion = errors.New(incorrectBlockVersion)
 	errIncorrectBodyVersion  = errors.New(incorrectBodyVersion)
+	errNilBlockHeader        = errors.New("received nil beacon block header")
+	errMissingBlockSignature = errors.New("received nil beacon block signature")
 )
 
 // BeaconBlockBody is the main beacon block body structure. It can represent any block type.
 type BeaconBlockBody struct {
-	version                int
-	isBlinded              bool
-	randaoReveal           [field_params.BLSSignatureLength]byte
-	eth1Data               *eth.Eth1Data
-	graffiti               [field_params.RootLength]byte
-	proposerSlashings      []*eth.ProposerSlashing
-	attesterSlashings      []*eth.AttesterSlashing
-	attestations           []*eth.Attestation
-	deposits               []*eth.Deposit
-	voluntaryExits         []*eth.SignedVoluntaryExit
-	syncAggregate          *eth.SyncAggregate
-	executionPayload       *engine.ExecutionPayload
-	executionPayloadHeader *engine.ExecutionPayloadHeader
+	version                       int
+	randaoReveal                  [field_params.BLSSignatureLength]byte
+	eth1Data                      *eth.Eth1Data
+	graffiti                      [field_params.RootLength]byte
+	proposerSlashings             []*eth.ProposerSlashing
+	attesterSlashings             []*eth.AttesterSlashing
+	attesterSlashingsElectra      []*eth.AttesterSlashingElectra
+	attesterSlashingsGloas        []*eth.AttesterSlashingGloas
+	attestations                  []*eth.Attestation
+	attestationsElectra           []*eth.AttestationElectra
+	attestationsGloas             []*eth.AttestationGloas
+	deposits                      []*eth.Deposit
+	voluntaryExits                []*eth.SignedVoluntaryExit
+	syncAggregate                 *eth.SyncAggregate
+	executionPayload              interfaces.ExecutionData
+	executionPayloadHeader        interfaces.ExecutionData
+	blsToExecutionChanges         []*eth.SignedBLSToExecutionChange
+	blobKzgCommitments            [][]byte
+	executionRequests             *enginev1.ExecutionRequests
+	signedExecutionPayloadBid     *eth.SignedExecutionPayloadBid
+	signedExecutionPayloadBidHeze *eth.SignedExecutionPayloadBidHeze
+	payloadAttestations           []*eth.PayloadAttestation
+	parentExecutionRequests       *enginev1.ExecutionRequestsGloas
 }
+
+var _ interfaces.ReadOnlyBeaconBlockBody = &BeaconBlockBody{}
 
 // BeaconBlock is the main beacon block structure. It can represent any block type.
 type BeaconBlock struct {
 	version       int
-	slot          types.Slot
-	proposerIndex types.ValidatorIndex
+	slot          primitives.Slot
+	proposerIndex primitives.ValidatorIndex
 	parentRoot    [field_params.RootLength]byte
 	stateRoot     [field_params.RootLength]byte
 	body          *BeaconBlockBody
@@ -68,8 +82,4 @@ type SignedBeaconBlock struct {
 	version   int
 	block     *BeaconBlock
 	signature [field_params.BLSSignatureLength]byte
-}
-
-func errNotSupported(funcName string, ver int) error {
-	return errors.Wrap(ErrUnsupportedGetter, fmt.Sprintf("%s is not supported for %s", funcName, version.String(ver)))
 }

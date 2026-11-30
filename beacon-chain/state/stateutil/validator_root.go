@@ -3,54 +3,54 @@ package stateutil
 import (
 	"encoding/binary"
 
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	"github.com/OffchainLabs/prysm/v7/encoding/ssz"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/runtime/version"
 	"github.com/pkg/errors"
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	"github.com/prysmaticlabs/prysm/v3/crypto/hash"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	"github.com/prysmaticlabs/prysm/v3/encoding/ssz"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
 )
 
 // ValidatorRootWithHasher describes a method from which the hash tree root
 // of a validator is returned.
-func ValidatorRootWithHasher(hasher ssz.HashFn, validator *ethpb.Validator) ([32]byte, error) {
-	fieldRoots, err := ValidatorFieldRoots(hasher, validator)
+func ValidatorRootWithHasher(validator *ethpb.Validator) ([32]byte, error) {
+	fieldRoots, err := ValidatorFieldRoots(validator)
 	if err != nil {
 		return [32]byte{}, err
 	}
-	return ssz.BitwiseMerkleize(hasher, fieldRoots, uint64(len(fieldRoots)), uint64(len(fieldRoots)))
+	return ssz.BitwiseMerkleize(fieldRoots, uint64(len(fieldRoots)), uint64(len(fieldRoots)))
 }
 
 // ValidatorFieldRoots describes a method from which the hash tree root
 // of a validator is returned.
-func ValidatorFieldRoots(hasher ssz.HashFn, validator *ethpb.Validator) ([][32]byte, error) {
+func ValidatorFieldRoots(validator *ethpb.Validator) ([][32]byte, error) {
 	var fieldRoots [][32]byte
 	if validator != nil {
 		pubkey := bytesutil.ToBytes48(validator.PublicKey)
 		withdrawCreds := bytesutil.ToBytes32(validator.WithdrawalCredentials)
-		effectiveBalanceBuf := [32]byte{}
+		var effectiveBalanceBuf [32]byte
 		binary.LittleEndian.PutUint64(effectiveBalanceBuf[:8], validator.EffectiveBalance)
 		// Slashed.
-		slashBuf := [32]byte{}
+		var slashBuf [32]byte
 		if validator.Slashed {
 			slashBuf[0] = uint8(1)
 		} else {
 			slashBuf[0] = uint8(0)
 		}
-		activationEligibilityBuf := [32]byte{}
+		var activationEligibilityBuf [32]byte
 		binary.LittleEndian.PutUint64(activationEligibilityBuf[:8], uint64(validator.ActivationEligibilityEpoch))
 
-		activationBuf := [32]byte{}
+		var activationBuf [32]byte
 		binary.LittleEndian.PutUint64(activationBuf[:8], uint64(validator.ActivationEpoch))
 
-		exitBuf := [32]byte{}
+		var exitBuf [32]byte
 		binary.LittleEndian.PutUint64(exitBuf[:8], uint64(validator.ExitEpoch))
 
-		withdrawalBuf := [32]byte{}
+		var withdrawalBuf [32]byte
 		binary.LittleEndian.PutUint64(withdrawalBuf[:8], uint64(validator.WithdrawableEpoch))
 
 		// Public key.
-		pubKeyRoot, err := merkleizePubkey(hasher, pubkey[:])
+		pubKeyRoot, err := merkleizePubkey(pubkey[:])
 		if err != nil {
 			return [][32]byte{}, err
 		}
@@ -60,22 +60,40 @@ func ValidatorFieldRoots(hasher ssz.HashFn, validator *ethpb.Validator) ([][32]b
 	return fieldRoots, nil
 }
 
-// Uint64ListRootWithRegistryLimit computes the HashTreeRoot Merkleization of
-// a list of uint64 and mixed with registry limit.
-func Uint64ListRootWithRegistryLimit(balances []uint64) ([32]byte, error) {
-	hasher := hash.CustomSHA256Hasher()
-	balancesChunks, err := PackUint64IntoChunks(balances)
-	if err != nil {
-		return [32]byte{}, errors.Wrap(err, "could not pack balances into chunks")
+// Uint64ListRoot computes the HashTreeRoot Merkleization of a list of uint64
+// values for the supplied state version.
+func Uint64ListRoot(stateVersion int, vals []uint64) ([32]byte, error) {
+	if stateVersion >= version.Gloas {
+		return uint64ListRootProgressive(vals)
 	}
-	balancesRootsRoot, err := ssz.BitwiseMerkleize(hasher, balancesChunks, uint64(len(balancesChunks)), ValidatorLimitForBalancesChunks())
+	return uint64ListRootWithRegistryLimit(vals)
+}
+
+func uint64ListRootWithRegistryLimit(vals []uint64) ([32]byte, error) {
+	chunks, err := PackUint64IntoChunks(vals)
 	if err != nil {
-		return [32]byte{}, errors.Wrap(err, "could not compute balances merkleization")
+		return [32]byte{}, errors.Wrap(err, "could not pack uint64 values into chunks")
+	}
+	root, err := ssz.BitwiseMerkleize(chunks, uint64(len(chunks)), ValidatorLimitForBalancesChunks())
+	if err != nil {
+		return [32]byte{}, errors.Wrap(err, "could not compute uint64 merkleization")
 	}
 
-	balancesLengthRoot := make([]byte, 32)
-	binary.LittleEndian.PutUint64(balancesLengthRoot, uint64(len(balances)))
-	return ssz.MixInLength(balancesRootsRoot, balancesLengthRoot), nil
+	lengthRoot := make([]byte, 32)
+	binary.LittleEndian.PutUint64(lengthRoot, uint64(len(vals)))
+	return ssz.MixInLength(root, lengthRoot), nil
+}
+
+func uint64ListRootProgressive(vals []uint64) ([32]byte, error) {
+	chunks, err := PackUint64IntoChunks(vals)
+	if err != nil {
+		return [32]byte{}, errors.Wrap(err, "could not pack uint64 values into chunks")
+	}
+
+	body := ssz.MerkleizeProgressiveChunks(chunks)
+	var length [32]byte
+	binary.LittleEndian.PutUint64(length[:8], uint64(len(vals)))
+	return ssz.MixInLength(body, length[:]), nil
 }
 
 // ValidatorLimitForBalancesChunks returns the limit of validators after going through the chunking process.

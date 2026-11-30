@@ -6,17 +6,18 @@ import (
 	"strconv"
 	"testing"
 
-	mock "github.com/prysmaticlabs/prysm/v3/beacon-chain/blockchain/testing"
-	dbtest "github.com/prysmaticlabs/prysm/v3/beacon-chain/db/testing"
-	mockslashings "github.com/prysmaticlabs/prysm/v3/beacon-chain/operations/slashings/mock"
-	mockstategen "github.com/prysmaticlabs/prysm/v3/beacon-chain/state/stategen/mock"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	slashersimulator "github.com/prysmaticlabs/prysm/v3/testing/slasher/simulator"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
+	mock "github.com/OffchainLabs/prysm/v7/beacon-chain/blockchain/testing"
+	dbtest "github.com/OffchainLabs/prysm/v7/beacon-chain/db/testing"
+	mockslashings "github.com/OffchainLabs/prysm/v7/beacon-chain/operations/slashings/mock"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/startup"
+	mockstategen "github.com/OffchainLabs/prysm/v7/beacon-chain/state/stategen/mock"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	slashersimulator "github.com/OffchainLabs/prysm/v7/testing/slasher/simulator"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
 	logTest "github.com/sirupsen/logrus/hooks/test"
 )
 
@@ -49,9 +50,10 @@ func (mockSyncChecker) IsSynced(_ context.Context) (bool, error) {
 func TestEndToEnd_SlasherSimulator(t *testing.T) {
 	params.SetupTestConfigCleanup(t)
 	params.OverrideBeaconConfig(params.E2ETestConfig().Copy())
+	params.BeaconConfig().InitializeForkSchedule()
 
 	hook := logTest.NewGlobal()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// Run for 10 epochs if not in long-running to confirm long-running has no issues.
 	simulatorParams := slashersimulator.DefaultParams()
@@ -70,11 +72,11 @@ func TestEndToEnd_SlasherSimulator(t *testing.T) {
 	// We setup validators in the beacon state along with their
 	// private keys used to generate valid signatures in generated objects.
 	validators := make([]*ethpb.Validator, simulatorParams.NumValidators)
-	privKeys := make(map[types.ValidatorIndex]bls.SecretKey)
+	privKeys := make(map[primitives.ValidatorIndex]bls.SecretKey)
 	for valIdx := range validators {
 		privKey, err := bls.RandKey()
 		require.NoError(t, err)
-		privKeys[types.ValidatorIndex(valIdx)] = privKey
+		privKeys[primitives.ValidatorIndex(valIdx)] = privKey
 		validators[valIdx] = &ethpb.Validator{
 			PublicKey:             privKey.PublicKey().Marshal(),
 			WithdrawalCredentials: make([]byte, 32),
@@ -84,9 +86,10 @@ func TestEndToEnd_SlasherSimulator(t *testing.T) {
 	require.NoError(t, err)
 
 	mockChain := &mock.ChainService{State: beaconState}
-	gen := mockstategen.NewMockService()
+	gen := mockstategen.NewService()
 	gen.AddStateForRoot(beaconState, [32]byte{})
 
+	gs := startup.NewClockSynchronizer()
 	sim, err := slashersimulator.New(ctx, &slashersimulator.ServiceConfig{
 		Params:                      simulatorParams,
 		Database:                    slasherDB,
@@ -97,6 +100,8 @@ func TestEndToEnd_SlasherSimulator(t *testing.T) {
 		PrivateKeysByValidatorIndex: privKeys,
 		SlashingsPool:               &mockslashings.PoolMock{},
 		SyncChecker:                 mockSyncChecker{},
+		ClockWaiter:                 gs,
+		ClockSetter:                 gs,
 	})
 	require.NoError(t, err)
 	sim.Start()

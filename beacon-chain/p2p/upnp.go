@@ -14,11 +14,17 @@ import (
 // The router may assign a different external port for each lease. Keep a
 // single owner for both leases so libp2p and discv5 advertise the same gateway.
 type mappedEndpoint struct {
-	ip       net.IP
-	tcp, udp int
+	ip             net.IP
+	tcp, udp, quic int
 }
 
-func (s *Service) maintainPortMappings(ctx context.Context, listener *discover.UDPv5, fallback mappedEndpoint, findGateway func(context.Context) (portGateway, error), interval time.Duration) {
+type mappedListener interface {
+	LocalNode() *enode.LocalNode
+	Self() *enode.Node
+	AllNodes() []*enode.Node
+}
+
+func (s *Service) maintainPortMappings(ctx context.Context, listener mappedListener, fallback mappedEndpoint, findGateway func(context.Context) (portGateway, error), interval time.Duration) {
 	local := listener.LocalNode()
 	var gateway portGateway
 	var granted mappedEndpoint
@@ -27,9 +33,10 @@ func (s *Service) maintainPortMappings(ctx context.Context, listener *discover.U
 	var retry time.Duration
 
 	publish := func(ep mappedEndpoint) {
-		if ep.tcp == advertised.tcp && ep.udp == advertised.udp && ep.ip.Equal(advertised.ip) {
+		if local == listener.LocalNode() && ep.tcp == advertised.tcp && ep.udp == advertised.udp && ep.quic == advertised.quic && ep.ip.Equal(advertised.ip) {
 			return
 		}
+		local = listener.LocalNode()
 		// Keep explicit operator IP overrides, including a configured DNS address.
 		ip := ep.ip
 		if s.cfg.HostAddress != "" || s.cfg.HostDNS != "" {
@@ -37,8 +44,12 @@ func (s *Service) maintainPortMappings(ctx context.Context, listener *discover.U
 		}
 		local.SetStaticIP(ip)
 		local.SetFallbackUDP(ep.udp)
+		local.Set(enr.UDP(ep.udp))
+		if ep.quic > 0 {
+			local.Set(enr.QUIC(ep.quic))
+		}
 		local.Set(enr.TCP(ep.tcp))
-		s.mappedAddr.Store(&net.TCPAddr{IP: ip, Port: ep.tcp})
+		s.mappedAddr.Store(&mappedEndpoint{ip: ip, tcp: ep.tcp, udp: ep.udp, quic: ep.quic})
 		advertised = ep
 		log.WithField("ip", ip.String()).WithField("tcp", ep.tcp).WithField("udp", ep.udp).
 			WithField("enr", local.Node().String()).Info("Updated beacon peer address")
@@ -52,6 +63,9 @@ func (s *Service) maintainPortMappings(ctx context.Context, listener *discover.U
 			}
 			if granted.udp != 0 {
 				_ = gateway.unmapPort(cleanup, "udp", fallback.udp, granted.udp)
+			}
+			if granted.quic != 0 && fallback.quic != fallback.udp {
+				_ = gateway.unmapPort(cleanup, "udp", fallback.quic, granted.quic)
 			}
 			granted = mappedEndpoint{}
 			gateway = nil
@@ -77,7 +91,7 @@ func (s *Service) maintainPortMappings(ctx context.Context, listener *discover.U
 			cancel()
 			ep := granted
 			if err == nil {
-				if !ep.ip.Equal(advertised.ip) || ep.udp != advertised.udp || ep.tcp != advertised.tcp {
+				if local != listener.LocalNode() || !ep.ip.Equal(advertised.ip) || ep.udp != advertised.udp || ep.tcp != advertised.tcp || ep.quic != advertised.quic {
 					publish(ep)
 					nextAnnouncement, retry = time.Now(), 5*time.Second
 				}
@@ -108,9 +122,9 @@ func (s *Service) maintainPortMappings(ctx context.Context, listener *discover.U
 // A peer which only knows the old UDP port cannot request our new record there.
 // Reintroduce the same signed identity through a fresh discv5 session: WHOAREYOU
 // requests our ENR during the handshake. Retry while old table entries age out.
-func (s *Service) announceMappedENR(ctx context.Context, listener *discover.UDPv5) {
+func (s *Service) announceMappedENR(ctx context.Context, listener mappedListener) {
 	var contacts []*enode.Node
-	for _, raw := range s.cfg.Discv5BootStrapAddr {
+	for _, raw := range s.cfg.Discv5BootStrapAddrs {
 		if n, err := enode.Parse(enode.ValidSchemes, raw); err == nil {
 			contacts = append(contacts, n)
 		}
@@ -139,7 +153,7 @@ func (s *Service) announceMappedENR(ctx context.Context, listener *discover.UDPv
 			continue
 		}
 		seen[n.ID()] = true
-		_ = probe.Ping(n)
+		_, _ = probe.Ping(n)
 	}
 }
 
@@ -158,8 +172,15 @@ func renewPortMappings(ctx context.Context, gateway portGateway, local mappedEnd
 		inside   int
 		outside  *int
 	}{
-		{"tcp", local.tcp, &granted.tcp}, {"udp", local.udp, &granted.udp},
+		{"tcp", local.tcp, &granted.tcp}, {"udp", local.udp, &granted.udp}, {"udp", local.quic, &granted.quic},
 	} {
+		if mapping.inside == 0 {
+			continue
+		}
+		if mapping.outside == &granted.quic && local.quic == local.udp {
+			granted.quic = granted.udp
+			continue
+		}
 		preferred := *mapping.outside
 		if preferred == 0 {
 			preferred = mapping.inside

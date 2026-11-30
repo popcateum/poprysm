@@ -1,26 +1,27 @@
-package attestations
+package attestations_test
 
 import (
-	"fmt"
 	"io"
+	"os"
 	"sort"
 	"testing"
 
-	"github.com/prysmaticlabs/go-bitfield"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/encoding/ssz/equality"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1/attestation/aggregation"
-	aggtesting "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1/attestation/aggregation/testing"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
+	"github.com/OffchainLabs/go-bitfield"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/encoding/ssz/equality"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1/attestation/aggregation"
+	"github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1/attestation/aggregation/attestations"
+	aggtesting "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1/attestation/aggregation/testing"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
 	"github.com/sirupsen/logrus"
 )
 
 func TestMain(m *testing.M) {
 	logrus.SetLevel(logrus.DebugLevel)
 	logrus.SetOutput(io.Discard)
-	m.Run()
+	os.Exit(m.Run())
 }
 
 func TestAggregateAttestations_AggregatePair(t *testing.T) {
@@ -46,7 +47,7 @@ func TestAggregateAttestations_AggregatePair(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		got, err := AggregatePair(tt.a1, tt.a2)
+		got, err := attestations.AggregatePair(tt.a1, tt.a2)
 		require.NoError(t, err)
 		require.Equal(t, true, equality.DeepEqual(got, tt.want))
 	}
@@ -67,7 +68,7 @@ func TestAggregateAttestations_AggregatePair_OverlapFails(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		_, err := AggregatePair(tt.a1, tt.a2)
+		_, err := attestations.AggregatePair(tt.a1, tt.a2)
 		require.ErrorContains(t, aggregation.ErrBitsOverlap.Error(), err)
 	}
 }
@@ -83,7 +84,7 @@ func TestAggregateAttestations_AggregatePair_DiffLengthFails(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		_, err := AggregatePair(tt.a1, tt.a2)
+		_, err := attestations.AggregatePair(tt.a1, tt.a2)
 		require.ErrorContains(t, bitfield.ErrBitlistDifferentLength.Error(), err)
 	}
 }
@@ -209,31 +210,31 @@ func TestAggregateAttestations_Aggregate(t *testing.T) {
 
 	for _, tt := range tests {
 		runner := func() {
-			got, err := Aggregate(aggtesting.MakeAttestationsFromBitlists(tt.inputs))
+			got, err := attestations.Aggregate(aggtesting.MakeAttestationsFromBitlists(tt.inputs))
 			if tt.err != nil {
 				require.ErrorContains(t, tt.err.Error(), err)
 				return
 			}
 			require.NoError(t, err)
 			sort.Slice(got, func(i, j int) bool {
-				return got[i].AggregationBits.Bytes()[0] < got[j].AggregationBits.Bytes()[0]
+				return got[i].GetAggregationBits().Bytes()[0] < got[j].GetAggregationBits().Bytes()[0]
 			})
 			sort.Slice(tt.want, func(i, j int) bool {
 				return tt.want[i].Bytes()[0] < tt.want[j].Bytes()[0]
 			})
 			assert.Equal(t, len(tt.want), len(got))
 			for i, w := range tt.want {
-				assert.DeepEqual(t, w.Bytes(), got[i].AggregationBits.Bytes())
+				assert.DeepEqual(t, w.Bytes(), got[i].GetAggregationBits().Bytes())
 			}
 		}
-		t.Run(fmt.Sprintf("%s", tt.name), func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			runner()
 		})
 	}
 
 	t.Run("broken attestation bitset", func(t *testing.T) {
 		wantErr := "bitlist cannot be nil or empty: invalid max_cover problem"
-		_, err := Aggregate(aggtesting.MakeAttestationsFromBitlists([]bitfield.Bitlist{
+		_, err := attestations.Aggregate(aggtesting.MakeAttestationsFromBitlists([]bitfield.Bitlist{
 			{0b00000011, 0b0},
 			{0b00000111, 0b100},
 			{0b00000100, 0b1},
@@ -245,7 +246,7 @@ func TestAggregateAttestations_Aggregate(t *testing.T) {
 		// The first item cannot be aggregated, and should be pushed down the list,
 		// by two swaps with aggregated items (aggregation is done in-place, so the very same
 		// underlying array is used for storing both aggregated and non-aggregated items).
-		got, err := Aggregate(aggtesting.MakeAttestationsFromBitlists([]bitfield.Bitlist{
+		got, err := attestations.Aggregate(aggtesting.MakeAttestationsFromBitlists([]bitfield.Bitlist{
 			{0b10000000, 0b1},
 			{0b11000101, 0b1},
 			{0b00011000, 0b1},
@@ -260,7 +261,7 @@ func TestAggregateAttestations_Aggregate(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, len(want), len(got))
 		for i, w := range want {
-			assert.DeepEqual(t, w.Bytes(), got[i].AggregationBits.Bytes())
+			assert.DeepEqual(t, w.Bytes(), got[i].GetAggregationBits().Bytes())
 		}
 	})
 }

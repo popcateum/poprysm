@@ -4,7 +4,9 @@ package math
 import (
 	"errors"
 	stdmath "math"
+	"math/big"
 	"math/bits"
+	"sync"
 
 	"github.com/thomaso-mirodin/intmath/u64"
 )
@@ -26,6 +28,12 @@ var (
 	ErrMulOverflow  = errors.New("multiplication overflows")
 	ErrAddOverflow  = errors.New("addition overflows")
 	ErrSubUnderflow = errors.New("subtraction underflow")
+
+	// Sensible guess for 500 000 validators
+	cachedSquareRoot = struct {
+		sync.Mutex
+		squareRoot, balance uint64
+	}{squareRoot: 126491106, balance: 15999999897103236}
 )
 
 // Common square root values.
@@ -41,6 +49,28 @@ var squareRootTable = map[uint64]uint64{
 	262144:  512,
 	1048576: 1024,
 	4194304: 2048,
+}
+
+// CachedSquareRoot implements Newton's algorithm to compute the square root of
+// the given uint64 starting from the last cached value
+func CachedSquareRoot(balance uint64) uint64 {
+	if balance == 0 {
+		return 0
+	}
+	cachedSquareRoot.Lock()
+	defer cachedSquareRoot.Unlock()
+	if balance == cachedSquareRoot.balance {
+		return cachedSquareRoot.squareRoot
+	}
+	cachedSquareRoot.balance = balance
+	val := balance / cachedSquareRoot.squareRoot
+	for {
+		cachedSquareRoot.squareRoot = (cachedSquareRoot.squareRoot + val) / 2
+		val = balance / cachedSquareRoot.squareRoot
+		if cachedSquareRoot.squareRoot <= val {
+			return cachedSquareRoot.squareRoot
+		}
+	}
 }
 
 // IntegerSquareRoot defines a function that returns the
@@ -79,35 +109,12 @@ func IsPowerOf2(n uint64) bool {
 // PowerOf2 returns an integer that is the provided
 // exponent of 2. Can only return powers of 2 till 63,
 // after that it overflows
+// This method will panic if `n` is greater than 63.
 func PowerOf2(n uint64) uint64 {
 	if n >= 64 {
-		panic("integer overflow")
+		panic("integer overflow") // lint:nopanic -- Panic is communicated in the godoc commentary.
 	}
 	return 1 << n
-}
-
-// Max returns the larger integer of the two
-// given ones.This is used over the Max function
-// in the standard math library because that max function
-// has to check for some special floating point cases
-// making it slower by a magnitude of 10.
-func Max(a, b uint64) uint64 {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-// Min returns the smaller integer of the two
-// given ones. This is used over the Min function
-// in the standard math library because that min function
-// has to check for some special floating point cases
-// making it slower by a magnitude of 10.
-func Min(a, b uint64) uint64 {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 // Mul64 multiples 2 64-bit unsigned integers and checks if they
@@ -159,7 +166,7 @@ func Mod64(a, b uint64) (uint64, error) {
 	return val, nil
 }
 
-// Int returns the integer value of the uint64 argument. If there is an overlow, then an error is
+// Int returns the integer value of the uint64 argument. If there is an overflow, then an error is
 // returned.
 func Int(u uint64) (int, error) {
 	if u > stdmath.MaxInt {
@@ -179,7 +186,11 @@ func AddInt(i ...int) (int, error) {
 		}
 
 		sum += ii
-
 	}
 	return sum, nil
+}
+
+// IsValidUint256 given a bigint checks if the value is a valid Uint256
+func IsValidUint256(bi *big.Int) bool {
+	return bi.Cmp(big.NewInt(0)) >= 0 && bi.BitLen() <= 256
 }

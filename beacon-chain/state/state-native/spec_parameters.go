@@ -1,30 +1,38 @@
 package state_native
 
 import (
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/runtime/version"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/runtime/version"
 )
 
 func (b *BeaconState) ProportionalSlashingMultiplier() (uint64, error) {
-	switch b.version {
-	case version.Bellatrix, version.Capella:
+	if b.version >= version.Bellatrix {
 		return params.BeaconConfig().ProportionalSlashingMultiplierBellatrix, nil
-	case version.Altair:
+	}
+
+	if b.version >= version.Altair {
 		return params.BeaconConfig().ProportionalSlashingMultiplierAltair, nil
-	case version.Phase0:
+	}
+
+	if b.version >= version.Phase0 {
 		return params.BeaconConfig().ProportionalSlashingMultiplier, nil
 	}
-	return 0, errNotSupported("ProportionalSlashingMultiplier()", b.version)
+
+	return 0, errNotSupported("ProportionalSlashingMultiplier", b.version)
 }
 
 func (b *BeaconState) InactivityPenaltyQuotient() (uint64, error) {
-	switch b.version {
-	case version.Bellatrix, version.Capella:
+	if b.version >= version.Bellatrix {
 		return params.BeaconConfig().InactivityPenaltyQuotientBellatrix, nil
-	case version.Altair:
+	}
+
+	if b.version >= version.Altair {
 		return params.BeaconConfig().InactivityPenaltyQuotientAltair, nil
-	case version.Phase0:
+	}
+
+	if b.version >= version.Phase0 {
 		return params.BeaconConfig().InactivityPenaltyQuotient, nil
 	}
-	return 0, errNotSupported("InactivityPenaltyQuotient()", b.version)
+
+	return 0, errNotSupported("InactivityPenaltyQuotient", b.version)
 }

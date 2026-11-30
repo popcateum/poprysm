@@ -1,13 +1,15 @@
-package attestations
+package attestations_test
 
 import (
 	"testing"
 
-	"github.com/prysmaticlabs/go-bitfield"
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1/attestation/aggregation"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
+	"github.com/OffchainLabs/go-bitfield"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1/attestation/aggregation"
+	"github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1/attestation/aggregation/attestations"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
 )
 
 func TestAggregateAttestations_MaxCover_NewMaxCover(t *testing.T) {
@@ -70,7 +72,7 @@ func TestAggregateAttestations_MaxCover_NewMaxCover(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.DeepEqual(t, tt.want, NewMaxCover(tt.args.atts))
+			assert.DeepEqual(t, tt.want, attestations.NewMaxCover(tt.args.atts))
 		})
 	}
 }
@@ -78,7 +80,7 @@ func TestAggregateAttestations_MaxCover_NewMaxCover(t *testing.T) {
 func TestAggregateAttestations_MaxCover_AttList_validate(t *testing.T) {
 	tests := []struct {
 		name      string
-		atts      attList
+		atts      attestations.AttList
 		wantedErr string
 	}{
 		{
@@ -88,17 +90,17 @@ func TestAggregateAttestations_MaxCover_AttList_validate(t *testing.T) {
 		},
 		{
 			name:      "empty list",
-			atts:      attList{},
+			atts:      attestations.AttList{},
 			wantedErr: "empty list",
 		},
 		{
 			name:      "first bitlist is nil",
-			atts:      attList{&ethpb.Attestation{}},
+			atts:      attestations.AttList{&ethpb.Attestation{}},
 			wantedErr: "bitlist cannot be nil or empty",
 		},
 		{
 			name: "non first bitlist is nil",
-			atts: attList{
+			atts: attestations.AttList{
 				&ethpb.Attestation{AggregationBits: bitfield.NewBitlist(64)},
 				&ethpb.Attestation{},
 			},
@@ -106,14 +108,14 @@ func TestAggregateAttestations_MaxCover_AttList_validate(t *testing.T) {
 		},
 		{
 			name: "first bitlist is empty",
-			atts: attList{
+			atts: attestations.AttList{
 				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{}},
 			},
 			wantedErr: "bitlist cannot be nil or empty",
 		},
 		{
 			name: "non first bitlist is empty",
-			atts: attList{
+			atts: attestations.AttList{
 				&ethpb.Attestation{AggregationBits: bitfield.NewBitlist(64)},
 				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{}},
 			},
@@ -121,7 +123,7 @@ func TestAggregateAttestations_MaxCover_AttList_validate(t *testing.T) {
 		},
 		{
 			name: "valid bitlists",
-			atts: attList{
+			atts: attestations.AttList{
 				&ethpb.Attestation{AggregationBits: bitfield.NewBitlist(64)},
 				&ethpb.Attestation{AggregationBits: bitfield.NewBitlist(64)},
 				&ethpb.Attestation{AggregationBits: bitfield.NewBitlist(64)},
@@ -131,7 +133,7 @@ func TestAggregateAttestations_MaxCover_AttList_validate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := tt.atts.validate()
+			err := tt.atts.ValidateForTesting()
 			if tt.wantedErr != "" {
 				assert.ErrorContains(t, tt.wantedErr, err)
 			} else {
@@ -144,138 +146,138 @@ func TestAggregateAttestations_MaxCover_AttList_validate(t *testing.T) {
 func TestAggregateAttestations_rearrangeProcessedAttestations(t *testing.T) {
 	tests := []struct {
 		name     string
-		atts     []*ethpb.Attestation
+		atts     []ethpb.Att
 		keys     []int
-		wantAtts []*ethpb.Attestation
+		wantAtts []ethpb.Att
 	}{
 		{
 			name: "nil attestations",
 		},
 		{
 			name: "single attestation no processed keys",
-			atts: []*ethpb.Attestation{
-				{},
+			atts: []ethpb.Att{
+				&ethpb.Attestation{},
 			},
-			wantAtts: []*ethpb.Attestation{
-				{},
+			wantAtts: []ethpb.Att{
+				&ethpb.Attestation{},
 			},
 		},
 		{
 			name: "single attestation processed",
-			atts: []*ethpb.Attestation{
-				{},
+			atts: []ethpb.Att{
+				&ethpb.Attestation{},
 			},
 			keys: []int{0},
-			wantAtts: []*ethpb.Attestation{
+			wantAtts: []ethpb.Att{
 				nil,
 			},
 		},
 		{
 			name: "multiple processed, last attestation marked",
-			atts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x00}},
-				{AggregationBits: bitfield.Bitlist{0x01}},
-				{AggregationBits: bitfield.Bitlist{0x02}},
-				{AggregationBits: bitfield.Bitlist{0x03}},
-				{AggregationBits: bitfield.Bitlist{0x04}},
+			atts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x00}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x01}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x02}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x03}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x04}},
 			},
 			keys: []int{1, 4}, // Only attestation at index 1, should be moved, att at 4 is already at the end.
-			wantAtts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x00}},
-				{AggregationBits: bitfield.Bitlist{0x03}},
-				{AggregationBits: bitfield.Bitlist{0x02}},
+			wantAtts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x00}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x03}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x02}},
 				nil, nil,
 			},
 		},
 		{
 			name: "all processed",
-			atts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x00}},
-				{AggregationBits: bitfield.Bitlist{0x01}},
-				{AggregationBits: bitfield.Bitlist{0x02}},
-				{AggregationBits: bitfield.Bitlist{0x03}},
-				{AggregationBits: bitfield.Bitlist{0x04}},
+			atts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x00}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x01}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x02}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x03}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x04}},
 			},
 			keys: []int{0, 1, 2, 3, 4},
-			wantAtts: []*ethpb.Attestation{
+			wantAtts: []ethpb.Att{
 				nil, nil, nil, nil, nil,
 			},
 		},
 		{
 			name: "operate on slice, single attestation marked",
-			atts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x00}},
-				{AggregationBits: bitfield.Bitlist{0x01}},
-				{AggregationBits: bitfield.Bitlist{0x02}},
-				{AggregationBits: bitfield.Bitlist{0x03}},
-				{AggregationBits: bitfield.Bitlist{0x04}},
+			atts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x00}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x01}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x02}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x03}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x04}},
 				// Assuming some attestations have been already marked as nil, during previous rounds:
 				nil, nil, nil,
 			},
 			keys: []int{2},
-			wantAtts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x00}},
-				{AggregationBits: bitfield.Bitlist{0x01}},
-				{AggregationBits: bitfield.Bitlist{0x04}},
-				{AggregationBits: bitfield.Bitlist{0x03}},
+			wantAtts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x00}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x01}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x04}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x03}},
 				nil, nil, nil, nil,
 			},
 		},
 		{
 			name: "operate on slice, non-last attestation marked",
-			atts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x00}},
-				{AggregationBits: bitfield.Bitlist{0x01}},
-				{AggregationBits: bitfield.Bitlist{0x02}},
-				{AggregationBits: bitfield.Bitlist{0x03}},
-				{AggregationBits: bitfield.Bitlist{0x04}},
-				{AggregationBits: bitfield.Bitlist{0x05}},
+			atts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x00}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x01}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x02}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x03}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x04}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x05}},
 				// Assuming some attestations have been already marked as nil, during previous rounds:
 				nil, nil, nil,
 			},
 			keys: []int{2, 3},
-			wantAtts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x00}},
-				{AggregationBits: bitfield.Bitlist{0x01}},
-				{AggregationBits: bitfield.Bitlist{0x05}},
-				{AggregationBits: bitfield.Bitlist{0x04}},
+			wantAtts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x00}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x01}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x05}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x04}},
 				nil, nil, nil, nil, nil,
 			},
 		},
 		{
 			name: "operate on slice, last attestation marked",
-			atts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x00}},
-				{AggregationBits: bitfield.Bitlist{0x01}},
-				{AggregationBits: bitfield.Bitlist{0x02}},
-				{AggregationBits: bitfield.Bitlist{0x03}},
-				{AggregationBits: bitfield.Bitlist{0x04}},
+			atts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x00}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x01}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x02}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x03}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x04}},
 				// Assuming some attestations have been already marked as nil, during previous rounds:
 				nil, nil, nil,
 			},
 			keys: []int{2, 4},
-			wantAtts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x00}},
-				{AggregationBits: bitfield.Bitlist{0x01}},
-				{AggregationBits: bitfield.Bitlist{0x03}},
+			wantAtts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x00}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x01}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x03}},
 				nil, nil, nil, nil, nil,
 			},
 		},
 		{
 			name: "many items, many selected, keys unsorted",
-			atts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x00}},
-				{AggregationBits: bitfield.Bitlist{0x01}},
-				{AggregationBits: bitfield.Bitlist{0x02}},
-				{AggregationBits: bitfield.Bitlist{0x03}},
-				{AggregationBits: bitfield.Bitlist{0x04}},
-				{AggregationBits: bitfield.Bitlist{0x05}},
-				{AggregationBits: bitfield.Bitlist{0x06}},
+			atts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x00}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x01}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x02}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x03}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x04}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x05}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x06}},
 			},
 			keys: []int{4, 1, 2, 5, 6},
-			wantAtts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x00}},
-				{AggregationBits: bitfield.Bitlist{0x03}},
+			wantAtts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x00}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x03}},
 				nil, nil, nil, nil, nil,
 			},
 		},
@@ -286,13 +288,13 @@ func TestAggregateAttestations_rearrangeProcessedAttestations(t *testing.T) {
 			for i := 0; i < len(tt.atts); i++ {
 				if tt.atts[i] != nil {
 					var err error
-					candidates[i], err = tt.atts[i].AggregationBits.ToBitlist64()
+					candidates[i], err = tt.atts[i].GetAggregationBits().ToBitlist64()
 					if err != nil {
 						t.Error(err)
 					}
 				}
 			}
-			rearrangeProcessedAttestations(tt.atts, candidates, tt.keys)
+			attestations.RearrangeProcessedAttestations(tt.atts, candidates, tt.keys)
 			assert.DeepEqual(t, tt.atts, tt.wantAtts)
 		})
 	}
@@ -302,8 +304,8 @@ func TestAggregateAttestations_aggregateAttestations(t *testing.T) {
 	sign := bls.NewAggregateSignature().Marshal()
 	tests := []struct {
 		name          string
-		atts          []*ethpb.Attestation
-		wantAtts      []*ethpb.Attestation
+		atts          []ethpb.Att
+		wantAtts      []ethpb.Att
 		keys          []int
 		coverage      *bitfield.Bitlist64
 		wantTargetIdx int
@@ -312,52 +314,52 @@ func TestAggregateAttestations_aggregateAttestations(t *testing.T) {
 		{
 			name:          "nil attestation",
 			wantTargetIdx: 0,
-			wantErr:       ErrInvalidAttestationCount.Error(),
+			wantErr:       attestations.ErrInvalidAttestationCount.Error(),
 			keys:          []int{0, 1, 2},
 		},
 		{
 			name: "single attestation",
-			atts: []*ethpb.Attestation{
-				{},
+			atts: []ethpb.Att{
+				&ethpb.Attestation{},
 			},
 			wantTargetIdx: 0,
-			wantErr:       ErrInvalidAttestationCount.Error(),
+			wantErr:       attestations.ErrInvalidAttestationCount.Error(),
 			keys:          []int{0, 1, 2},
 		},
 		{
 			name:          "no keys",
 			wantTargetIdx: 0,
-			wantErr:       ErrInvalidAttestationCount.Error(),
+			wantErr:       attestations.ErrInvalidAttestationCount.Error(),
 		},
 		{
 			name: "two attestations, none selected",
-			atts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x00}},
-				{AggregationBits: bitfield.Bitlist{0x01}},
+			atts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x00}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x01}},
 			},
 			wantTargetIdx: 0,
-			wantErr:       ErrInvalidAttestationCount.Error(),
+			wantErr:       attestations.ErrInvalidAttestationCount.Error(),
 			keys:          []int{},
 		},
 		{
 			name: "two attestations, one selected",
-			atts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x00}},
-				{AggregationBits: bitfield.Bitlist{0x01}},
+			atts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x00}},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x01}},
 			},
 			wantTargetIdx: 0,
-			wantErr:       ErrInvalidAttestationCount.Error(),
+			wantErr:       attestations.ErrInvalidAttestationCount.Error(),
 			keys:          []int{0},
 		},
 		{
 			name: "two attestations, both selected, empty coverage",
-			atts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0b00000001, 0b1}, Signature: sign},
-				{AggregationBits: bitfield.Bitlist{0b00000110, 0b1}, Signature: sign},
+			atts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0b00000001, 0b1}, Signature: sign},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0b00000110, 0b1}, Signature: sign},
 			},
-			wantAtts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0b00000111, 0b1}, Signature: sign},
-				{AggregationBits: bitfield.Bitlist{0b00000110, 0b1}, Signature: sign},
+			wantAtts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0b00000111, 0b1}, Signature: sign},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0b00000110, 0b1}, Signature: sign},
 			},
 			wantTargetIdx: 0,
 			wantErr:       "invalid or empty coverage",
@@ -365,13 +367,13 @@ func TestAggregateAttestations_aggregateAttestations(t *testing.T) {
 		},
 		{
 			name: "two attestations, both selected",
-			atts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000001, 0b1}, Signature: sign},
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000010, 0b1}, Signature: sign},
+			atts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000001, 0b1}, Signature: sign},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000010, 0b1}, Signature: sign},
 			},
-			wantAtts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000011, 0b1}, Signature: sign},
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000010, 0b1}, Signature: sign},
+			wantAtts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000011, 0b1}, Signature: sign},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000010, 0b1}, Signature: sign},
 			},
 			wantTargetIdx: 0,
 			keys:          []int{0, 1},
@@ -385,21 +387,21 @@ func TestAggregateAttestations_aggregateAttestations(t *testing.T) {
 		},
 		{
 			name: "many attestations, several selected",
-			atts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000001, 0b1}, Signature: sign},
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000010, 0b1}, Signature: sign},
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000100, 0b1}, Signature: sign},
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00001000, 0b1}, Signature: sign},
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00010000, 0b1}, Signature: sign},
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00100000, 0b1}, Signature: sign},
+			atts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000001, 0b1}, Signature: sign},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000010, 0b1}, Signature: sign},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000100, 0b1}, Signature: sign},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00001000, 0b1}, Signature: sign},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00010000, 0b1}, Signature: sign},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00100000, 0b1}, Signature: sign},
 			},
-			wantAtts: []*ethpb.Attestation{
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000001, 0b1}, Signature: sign},
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00010110, 0b1}, Signature: sign},
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000100, 0b1}, Signature: sign},
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00001000, 0b1}, Signature: sign},
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00010000, 0b1}, Signature: sign},
-				{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00100000, 0b1}, Signature: sign},
+			wantAtts: []ethpb.Att{
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000001, 0b1}, Signature: sign},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00010110, 0b1}, Signature: sign},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00000100, 0b1}, Signature: sign},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00001000, 0b1}, Signature: sign},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00010000, 0b1}, Signature: sign},
+				&ethpb.Attestation{AggregationBits: bitfield.Bitlist{0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0b00100000, 0b1}, Signature: sign},
 			},
 			wantTargetIdx: 1,
 			keys:          []int{1, 2, 4},
@@ -414,7 +416,7 @@ func TestAggregateAttestations_aggregateAttestations(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gotTargetIdx, err := aggregateAttestations(tt.atts, tt.keys, tt.coverage)
+			gotTargetIdx, err := attestations.AggregateAttestations(tt.atts, tt.keys, tt.coverage)
 			if tt.wantErr != "" {
 				assert.ErrorContains(t, tt.wantErr, err)
 				return
@@ -422,14 +424,42 @@ func TestAggregateAttestations_aggregateAttestations(t *testing.T) {
 				assert.NoError(t, err)
 			}
 			assert.Equal(t, tt.wantTargetIdx, gotTargetIdx)
-			extractBitlists := func(atts []*ethpb.Attestation) []bitfield.Bitlist {
+			extractBitlists := func(atts []ethpb.Att) []bitfield.Bitlist {
 				bl := make([]bitfield.Bitlist, len(atts))
 				for i, att := range atts {
-					bl[i] = att.AggregationBits
+					bl[i] = att.GetAggregationBits()
 				}
 				return bl
 			}
 			assert.DeepEqual(t, extractBitlists(tt.atts), extractBitlists(tt.wantAtts))
 		})
 	}
+}
+
+func TestAggregateAttestations_PreservesGloasType(t *testing.T) {
+	signature := bls.NewAggregateSignature().Marshal()
+	committeeBits := primitives.NewAttestationCommitteeBits()
+	committeeBits.SetBitAt(0, true)
+	atts := []ethpb.Att{
+		&ethpb.AttestationGloas{
+			AggregationBits: bitfield.Bitlist{0b00000001, 0b1},
+			CommitteeBits:   committeeBits,
+			Data:            &ethpb.AttestationData{},
+			Signature:       signature,
+		},
+		&ethpb.AttestationGloas{
+			AggregationBits: bitfield.Bitlist{0b00000010, 0b1},
+			CommitteeBits:   committeeBits,
+			Data:            &ethpb.AttestationData{},
+			Signature:       signature,
+		},
+	}
+	coverage, err := bitfield.NewBitlist64FromBytes(8, []byte{0b00000011})
+	assert.NoError(t, err)
+
+	targetIdx, err := attestations.AggregateAttestations(atts, []int{0, 1}, coverage)
+	assert.NoError(t, err)
+	assert.Equal(t, 0, targetIdx)
+	_, ok := atts[targetIdx].(*ethpb.AttestationGloas)
+	assert.Equal(t, true, ok)
 }

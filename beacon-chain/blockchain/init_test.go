@@ -1,7 +1,7 @@
 package blockchain
 
 import (
-	"github.com/prysmaticlabs/prysm/v3/config/params"
+	"github.com/OffchainLabs/prysm/v7/config/params"
 )
 
 func init() {

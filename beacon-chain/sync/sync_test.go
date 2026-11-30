@@ -2,9 +2,10 @@ package sync
 
 import (
 	"io"
+	"os"
 	"testing"
 
-	"github.com/prysmaticlabs/prysm/v3/cmd/beacon-chain/flags"
+	"github.com/OffchainLabs/prysm/v7/cmd/beacon-chain/flags"
 	"github.com/sirupsen/logrus"
 )
 
@@ -14,11 +15,15 @@ func TestMain(m *testing.M) {
 
 	resetFlags := flags.Get()
 	flags.Init(&flags.GlobalFlags{
-		BlockBatchLimit:            64,
-		BlockBatchLimitBurstFactor: 10,
+		BlockBatchLimit:                 64,
+		BlockBatchLimitBurstFactor:      10,
+		BlobBatchLimit:                  32,
+		BlobBatchLimitBurstFactor:       2,
+		DataColumnBatchLimit:            4096,
+		DataColumnBatchLimitBurstFactor: 4,
 	})
 	defer func() {
 		flags.Init(resetFlags)
 	}()
-	m.Run()
+	os.Exit(m.Run())
 }

@@ -1,29 +1,29 @@
 package sync
 
 import (
-	"context"
 	"sync"
 	"testing"
 	"time"
 
+	mock "github.com/OffchainLabs/prysm/v7/beacon-chain/blockchain/testing"
+	db "github.com/OffchainLabs/prysm/v7/beacon-chain/db/testing"
+	p2ptest "github.com/OffchainLabs/prysm/v7/beacon-chain/p2p/testing"
+	p2ptypes "github.com/OffchainLabs/prysm/v7/beacon-chain/p2p/types"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/startup"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	leakybucket "github.com/OffchainLabs/prysm/v7/container/leaky-bucket"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/protocol"
-	mock "github.com/prysmaticlabs/prysm/v3/beacon-chain/blockchain/testing"
-	db "github.com/prysmaticlabs/prysm/v3/beacon-chain/db/testing"
-	p2ptest "github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/testing"
-	p2ptypes "github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/types"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	leakybucket "github.com/prysmaticlabs/prysm/v3/container/leaky-bucket"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
 )
 
 func TestGoodByeRPCHandler_Disconnects_With_Peer(t *testing.T) {
 	params.SetupTestConfigCleanup(t)
-	cfg := params.MainnetConfig().Copy()
-	cfg.SecondsPerSlot = 1
+	cfg := params.MainnetConfig()
+	cfg.SlotDurationMilliseconds = 1000
 	params.OverrideBeaconConfig(cfg)
 
 	p1 := p2ptest.NewTestP2P(t)
@@ -51,11 +51,11 @@ func TestGoodByeRPCHandler_Disconnects_With_Peer(t *testing.T) {
 		defer wg.Done()
 		expectResetStream(t, stream)
 	})
-	stream1, err := p1.BHost.NewStream(context.Background(), p2.BHost.ID(), pcl)
+	stream1, err := p1.BHost.NewStream(t.Context(), p2.BHost.ID(), pcl)
 	require.NoError(t, err)
 	failureCode := p2ptypes.GoodbyeCodeClientShutdown
 
-	assert.NoError(t, r.goodbyeRPCHandler(context.Background(), &failureCode, stream1))
+	assert.NoError(t, r.goodbyeRPCHandler(t.Context(), &failureCode, stream1))
 
 	if util.WaitTimeout(&wg, 1*time.Second) {
 		t.Fatal("Did not receive stream within 1 sec")
@@ -96,11 +96,11 @@ func TestGoodByeRPCHandler_BackOffPeer(t *testing.T) {
 		defer wg.Done()
 		expectResetStream(t, stream)
 	})
-	stream1, err := p1.BHost.NewStream(context.Background(), p2.BHost.ID(), pcl)
+	stream1, err := p1.BHost.NewStream(t.Context(), p2.BHost.ID(), pcl)
 	require.NoError(t, err)
 	failureCode := p2ptypes.GoodbyeCodeClientShutdown
 
-	assert.NoError(t, r.goodbyeRPCHandler(context.Background(), &failureCode, stream1))
+	assert.NoError(t, r.goodbyeRPCHandler(t.Context(), &failureCode, stream1))
 
 	if util.WaitTimeout(&wg, 1*time.Second) {
 		t.Fatal("Did not receive stream within 1 sec")
@@ -123,11 +123,11 @@ func TestGoodByeRPCHandler_BackOffPeer(t *testing.T) {
 		expectResetStream(t, stream)
 	})
 
-	stream2, err := p1.BHost.NewStream(context.Background(), p3.BHost.ID(), pcl)
+	stream2, err := p1.BHost.NewStream(t.Context(), p3.BHost.ID(), pcl)
 	require.NoError(t, err)
 	failureCode = p2ptypes.GoodbyeCodeBanned
 
-	assert.NoError(t, r.goodbyeRPCHandler(context.Background(), &failureCode, stream2))
+	assert.NoError(t, r.goodbyeRPCHandler(t.Context(), &failureCode, stream2))
 
 	if util.WaitTimeout(&wg, 1*time.Second) {
 		t.Fatal("Did not receive stream within 1 sec")
@@ -153,11 +153,13 @@ func TestSendGoodbye_SendsMessage(t *testing.T) {
 
 	// Set up a head state in the database with data we expect.
 	d := db.SetupDB(t)
+	chain := &mock.ChainService{ValidatorsRoot: [32]byte{}, Genesis: time.Now()}
 	r := &Service{
 		cfg: &config{
 			beaconDB: d,
 			p2p:      p1,
-			chain:    &mock.ChainService{ValidatorsRoot: [32]byte{}, Genesis: time.Now()},
+			chain:    chain,
+			clock:    startup.NewClock(chain.Genesis, chain.ValidatorsRoot),
 		},
 		rateLimiter: newRateLimiter(p1),
 	}
@@ -171,13 +173,13 @@ func TestSendGoodbye_SendsMessage(t *testing.T) {
 	wg.Add(1)
 	p2.BHost.SetStreamHandler(pcl, func(stream network.Stream) {
 		defer wg.Done()
-		out := new(types.SSZUint64)
+		out := new(primitives.SSZUint64)
 		assert.NoError(t, r.cfg.p2p.Encoding().DecodeWithMaxLength(stream, out))
 		assert.Equal(t, failureCode, *out)
 		assert.NoError(t, stream.Close())
 	})
 
-	err := r.sendGoodByeMessage(context.Background(), failureCode, p2.BHost.ID())
+	err := r.sendGoodByeMessage(t.Context(), failureCode, p2.BHost.ID())
 	assert.NoError(t, err)
 
 	if util.WaitTimeout(&wg, 1*time.Second) {
@@ -198,11 +200,13 @@ func TestSendGoodbye_DisconnectWithPeer(t *testing.T) {
 
 	// Set up a head state in the database with data we expect.
 	d := db.SetupDB(t)
+	chain := &mock.ChainService{Genesis: time.Now(), ValidatorsRoot: [32]byte{}}
 	r := &Service{
 		cfg: &config{
 			beaconDB: d,
 			p2p:      p1,
-			chain:    &mock.ChainService{Genesis: time.Now(), ValidatorsRoot: [32]byte{}},
+			chain:    chain,
+			clock:    startup.NewClock(chain.Genesis, chain.ValidatorsRoot),
 		},
 		rateLimiter: newRateLimiter(p1),
 	}
@@ -216,13 +220,13 @@ func TestSendGoodbye_DisconnectWithPeer(t *testing.T) {
 	wg.Add(1)
 	p2.BHost.SetStreamHandler(pcl, func(stream network.Stream) {
 		defer wg.Done()
-		out := new(types.SSZUint64)
+		out := new(primitives.SSZUint64)
 		assert.NoError(t, r.cfg.p2p.Encoding().DecodeWithMaxLength(stream, out))
 		assert.Equal(t, failureCode, *out)
 		assert.NoError(t, stream.Close())
 	})
 
-	assert.NoError(t, r.sendGoodByeAndDisconnect(context.Background(), failureCode, p2.BHost.ID()))
+	assert.NoError(t, r.sendGoodByeAndDisconnect(t.Context(), failureCode, p2.BHost.ID()))
 	conns := p1.BHost.Network().ConnsToPeer(p2.BHost.ID())
 	if len(conns) > 0 {
 		t.Error("Peer is still not disconnected despite sending a goodbye message")

@@ -42,6 +42,26 @@ func RunfilesPath() (string, error) {
 	return inner.RunfilesPath()
 }
 
+// ListRunfiles is a wrapper around the rules_go variant, converting
+// its entries into this package's RunfileEntry.
+func ListRunfiles() ([]RunfileEntry, error) {
+	runfiles, err := inner.ListRunfiles()
+	if err != nil {
+		return nil, fmt.Errorf("listing runfiles: %w", err)
+	}
+
+	out := make([]RunfileEntry, len(runfiles))
+	for i, runfile := range runfiles {
+		out[i] = RunfileEntry{
+			Path:      runfile.Path,
+			ShortPath: runfile.ShortPath,
+			Workspace: runfile.Workspace,
+		}
+	}
+
+	return out, nil
+}
+
 // TestTmpDir is a convenience wrapper around the rules_go variant.
 func TestTmpDir() string {
 	return inner.TestTmpDir()
@@ -60,6 +80,7 @@ func NewTmpDir(prefix string) (string, error) {
 // `@go_sdk//:files` in its `data` -- this will make sure the whole toolchain
 // gets pulled into the sandbox as well. Generally, this function should only
 // be called in init().
+// lint:nopanic -- This method is only used for testing.
 func SetGoEnv() {
 	gobin, err := Runfile("bin/go")
 	if err != nil {

@@ -5,8 +5,9 @@ import (
 	"os"
 	"strings"
 
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/crypto/hash"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/crypto/hash"
+	"github.com/pkg/errors"
 	"gopkg.in/yaml.v2"
 )
 
@@ -18,10 +19,10 @@ const (
 // Graffiti is a graffiti container.
 type Graffiti struct {
 	Hash     [32]byte
-	Default  string                          `yaml:"default,omitempty"`
-	Ordered  []string                        `yaml:"ordered,omitempty"`
-	Random   []string                        `yaml:"random,omitempty"`
-	Specific map[types.ValidatorIndex]string `yaml:"specific,omitempty"`
+	Default  string                               `yaml:"default,omitempty"`
+	Ordered  []string                             `yaml:"ordered,omitempty"`
+	Random   []string                             `yaml:"random,omitempty"`
+	Specific map[primitives.ValidatorIndex]string `yaml:"specific,omitempty"`
 }
 
 // ParseGraffitiFile parses the graffiti file and returns the graffiti struct.
@@ -32,7 +33,8 @@ func ParseGraffitiFile(f string) (*Graffiti, error) {
 	}
 	g := &Graffiti{}
 	if err := yaml.UnmarshalStrict(yamlFile, g); err != nil {
-		if _, ok := err.(*yaml.TypeError); !ok {
+		var typeError *yaml.TypeError
+		if !errors.As(err, &typeError) {
 			return nil, err
 		} else {
 			log.WithError(err).Error("There were some issues parsing graffiti from a yaml file.")

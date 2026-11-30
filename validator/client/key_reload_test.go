@@ -1,19 +1,17 @@
 package client
 
 import (
-	"context"
 	"testing"
+	"time"
 
-	"github.com/golang/mock/gomock"
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	validatormock "github.com/OffchainLabs/prysm/v7/testing/validator-mock"
 	"github.com/pkg/errors"
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/mock"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	"github.com/prysmaticlabs/prysm/v3/validator/client/testutil"
 	logTest "github.com/sirupsen/logrus/hooks/test"
+	"go.uber.org/mock/gomock"
 )
 
 func TestValidator_HandleKeyReload(t *testing.T) {
@@ -23,40 +21,30 @@ func TestValidator_HandleKeyReload(t *testing.T) {
 	t.Run("active", func(t *testing.T) {
 		hook := logTest.NewGlobal()
 
-		inactivePrivKey, err := bls.RandKey()
-		require.NoError(t, err)
-		inactivePubKey := [fieldparams.BLSPubkeyLength]byte{}
-		copy(inactivePubKey[:], inactivePrivKey.PublicKey().Marshal())
-		activePrivKey, err := bls.RandKey()
-		require.NoError(t, err)
-		activePubKey := [fieldparams.BLSPubkeyLength]byte{}
-		copy(activePubKey[:], activePrivKey.PublicKey().Marshal())
-		km := &mockKeymanager{
-			keysMap: map[[fieldparams.BLSPubkeyLength]byte]bls.SecretKey{
-				inactivePubKey: inactivePrivKey,
-			},
-		}
-		client := mock.NewMockBeaconNodeValidatorClient(ctrl)
-		beaconClient := mock.NewMockBeaconChainClient(ctrl)
+		inactive := randKeypair(t)
+		active := randKeypair(t)
+
+		client := validatormock.NewMockValidatorClient(ctrl)
+		chainClient := validatormock.NewMockChainClient(ctrl)
 		v := validator{
 			validatorClient: client,
-			keyManager:      km,
-			genesisTime:     1,
-			beaconClient:    beaconClient,
+			km:              newMockKeymanager(t, inactive),
+			genesisTime:     time.Unix(1, 0),
+			chainClient:     chainClient,
+			pubkeyToStatus:  make(map[[fieldparams.BLSPubkeyLength]byte]*validatorStatus),
 		}
 
-		resp := testutil.GenerateMultipleValidatorStatusResponse([][]byte{inactivePubKey[:], activePubKey[:]})
+		resp := generateMultipleValidatorStatusResponse([][]byte{inactive.pub[:], active.pub[:]})
 		resp.Statuses[0].Status = ethpb.ValidatorStatus_UNKNOWN_STATUS
 		resp.Statuses[1].Status = ethpb.ValidatorStatus_ACTIVE
 		client.EXPECT().MultipleValidatorStatus(
 			gomock.Any(),
 			&ethpb.MultipleValidatorStatusRequest{
-				PublicKeys: [][]byte{inactivePubKey[:], activePubKey[:]},
+				PublicKeys: [][]byte{inactive.pub[:], active.pub[:]},
 			},
 		).Return(resp, nil)
-		beaconClient.EXPECT().ListValidators(gomock.Any(), gomock.Any()).Return(&ethpb.Validators{}, nil)
 
-		anyActive, err := v.HandleKeyReload(context.Background(), [][fieldparams.BLSPubkeyLength]byte{inactivePubKey, activePubKey})
+		anyActive, err := v.HandleKeyReload(t.Context(), [][fieldparams.BLSPubkeyLength]byte{inactive.pub, active.pub})
 		require.NoError(t, err)
 		assert.Equal(t, true, anyActive)
 		assert.LogsContain(t, hook, "Waiting for deposit to be observed by beacon node")
@@ -66,35 +54,27 @@ func TestValidator_HandleKeyReload(t *testing.T) {
 	t.Run("no active", func(t *testing.T) {
 		hook := logTest.NewGlobal()
 
-		inactivePrivKey, err := bls.RandKey()
-		require.NoError(t, err)
-		inactivePubKey := [fieldparams.BLSPubkeyLength]byte{}
-		copy(inactivePubKey[:], inactivePrivKey.PublicKey().Marshal())
-		km := &mockKeymanager{
-			keysMap: map[[fieldparams.BLSPubkeyLength]byte]bls.SecretKey{
-				inactivePubKey: inactivePrivKey,
-			},
-		}
-		client := mock.NewMockBeaconNodeValidatorClient(ctrl)
-		beaconClient := mock.NewMockBeaconChainClient(ctrl)
+		client := validatormock.NewMockValidatorClient(ctrl)
+		chainClient := validatormock.NewMockChainClient(ctrl)
+		kp := randKeypair(t)
 		v := validator{
 			validatorClient: client,
-			keyManager:      km,
-			genesisTime:     1,
-			beaconClient:    beaconClient,
+			km:              newMockKeymanager(t, kp),
+			genesisTime:     time.Unix(1, 0),
+			chainClient:     chainClient,
+			pubkeyToStatus:  make(map[[fieldparams.BLSPubkeyLength]byte]*validatorStatus),
 		}
 
-		resp := testutil.GenerateMultipleValidatorStatusResponse([][]byte{inactivePubKey[:]})
+		resp := generateMultipleValidatorStatusResponse([][]byte{kp.pub[:]})
 		resp.Statuses[0].Status = ethpb.ValidatorStatus_UNKNOWN_STATUS
 		client.EXPECT().MultipleValidatorStatus(
 			gomock.Any(),
 			&ethpb.MultipleValidatorStatusRequest{
-				PublicKeys: [][]byte{inactivePubKey[:]},
+				PublicKeys: [][]byte{kp.pub[:]},
 			},
 		).Return(resp, nil)
-		beaconClient.EXPECT().ListValidators(gomock.Any(), gomock.Any()).Return(&ethpb.Validators{}, nil)
 
-		anyActive, err := v.HandleKeyReload(context.Background(), [][fieldparams.BLSPubkeyLength]byte{inactivePubKey})
+		anyActive, err := v.HandleKeyReload(t.Context(), [][fieldparams.BLSPubkeyLength]byte{kp.pub})
 		require.NoError(t, err)
 		assert.Equal(t, false, anyActive)
 		assert.LogsContain(t, hook, "Waiting for deposit to be observed by beacon node")
@@ -102,30 +82,23 @@ func TestValidator_HandleKeyReload(t *testing.T) {
 	})
 
 	t.Run("error when getting status", func(t *testing.T) {
-		inactivePrivKey, err := bls.RandKey()
-		require.NoError(t, err)
-		inactivePubKey := [fieldparams.BLSPubkeyLength]byte{}
-		copy(inactivePubKey[:], inactivePrivKey.PublicKey().Marshal())
-		km := &mockKeymanager{
-			keysMap: map[[fieldparams.BLSPubkeyLength]byte]bls.SecretKey{
-				inactivePubKey: inactivePrivKey,
-			},
-		}
-		client := mock.NewMockBeaconNodeValidatorClient(ctrl)
+		kp := randKeypair(t)
+		client := validatormock.NewMockValidatorClient(ctrl)
 		v := validator{
 			validatorClient: client,
-			keyManager:      km,
-			genesisTime:     1,
+			km:              newMockKeymanager(t, kp),
+			genesisTime:     time.Unix(1, 0),
+			pubkeyToStatus:  make(map[[fieldparams.BLSPubkeyLength]byte]*validatorStatus),
 		}
 
 		client.EXPECT().MultipleValidatorStatus(
 			gomock.Any(),
 			&ethpb.MultipleValidatorStatusRequest{
-				PublicKeys: [][]byte{inactivePubKey[:]},
+				PublicKeys: [][]byte{kp.pub[:]},
 			},
 		).Return(nil, errors.New("error"))
 
-		_, err = v.HandleKeyReload(context.Background(), [][fieldparams.BLSPubkeyLength]byte{inactivePubKey})
+		_, err := v.HandleKeyReload(t.Context(), [][fieldparams.BLSPubkeyLength]byte{kp.pub})
 		assert.ErrorContains(t, "error", err)
 	})
 }

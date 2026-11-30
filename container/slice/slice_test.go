@@ -2,12 +2,11 @@ package slice_test
 
 import (
 	"reflect"
-	"sort"
+	"slices"
 	"testing"
 
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/container/slice"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/container/slice"
 )
 
 func TestSubsetUint64(t *testing.T) {
@@ -55,13 +54,11 @@ func TestIntersectionUint64(t *testing.T) {
 		{[]uint64{1, 1, 1}, []uint64{1, 1}, []uint64{1, 2, 3}, []uint64{1}},
 	}
 	for _, tt := range testCases {
-		setA := append([]uint64{}, tt.setA...)
-		setB := append([]uint64{}, tt.setB...)
-		setC := append([]uint64{}, tt.setC...)
+		setA := slices.Clone(tt.setA)
+		setB := slices.Clone(tt.setB)
+		setC := slices.Clone(tt.setC)
 		result := slice.IntersectionUint64(setA, setB, setC)
-		sort.Slice(result, func(i, j int) bool {
-			return result[i] < result[j]
-		})
+		slices.Sort(result)
 		if !reflect.DeepEqual(result, tt.out) {
 			t.Errorf("got %d, want %d", result, tt.out)
 		}
@@ -73,24 +70,6 @@ func TestIntersectionUint64(t *testing.T) {
 		}
 		if !reflect.DeepEqual(setC, tt.setC) {
 			t.Errorf("slice modified, got %v, want %v", setC, tt.setC)
-		}
-	}
-}
-
-func TestIsSortedUint64(t *testing.T) {
-	testCases := []struct {
-		setA []uint64
-		out  bool
-	}{
-		{[]uint64{1, 2, 3}, true},
-		{[]uint64{3, 1, 3}, false},
-		{[]uint64{1}, true},
-		{[]uint64{}, true},
-	}
-	for _, tt := range testCases {
-		result := slice.IsUint64Sorted(tt.setA)
-		if result != tt.out {
-			t.Errorf("got %v, want %v", result, tt.out)
 		}
 	}
 }
@@ -119,13 +98,11 @@ func TestIntersectionInt64(t *testing.T) {
 		{[]int64{1, 1, 1}, []int64{1, 1}, []int64{1, 2, 3}, []int64{1}},
 	}
 	for _, tt := range testCases {
-		setA := append([]int64{}, tt.setA...)
-		setB := append([]int64{}, tt.setB...)
-		setC := append([]int64{}, tt.setC...)
+		setA := slices.Clone(tt.setA)
+		setB := slices.Clone(tt.setB)
+		setC := slices.Clone(tt.setC)
 		result := slice.IntersectionInt64(setA, setB, setC)
-		sort.Slice(result, func(i, j int) bool {
-			return result[i] < result[j]
-		})
+		slices.Sort(result)
 		if !reflect.DeepEqual(result, tt.out) {
 			t.Errorf("got %d, want %d", result, tt.out)
 		}
@@ -266,46 +243,6 @@ func TestNotInt64(t *testing.T) {
 		result := slice.NotInt64(tt.setA, tt.setB)
 		if !reflect.DeepEqual(result, tt.out) {
 			t.Errorf("got %d, want %d", result, tt.out)
-		}
-	}
-}
-
-func TestIsInUint64(t *testing.T) {
-	testCases := []struct {
-		a      uint64
-		b      []uint64
-		result bool
-	}{
-		{0, []uint64{}, false},
-		{0, []uint64{0}, true},
-		{4, []uint64{2, 3, 5, 4, 6}, true},
-		{100, []uint64{2, 3, 5, 4, 6}, false},
-	}
-	for _, tt := range testCases {
-		result := slice.IsInUint64(tt.a, tt.b)
-		if result != tt.result {
-			t.Errorf("IsIn(%d, %v)=%v, wanted: %v",
-				tt.a, tt.b, result, tt.result)
-		}
-	}
-}
-
-func TestIsInInt64(t *testing.T) {
-	testCases := []struct {
-		a      int64
-		b      []int64
-		result bool
-	}{
-		{0, []int64{}, false},
-		{0, []int64{0}, true},
-		{4, []int64{2, 3, 5, 4, 6}, true},
-		{100, []int64{2, 3, 5, 4, 6}, false},
-	}
-	for _, tt := range testCases {
-		result := slice.IsInInt64(tt.a, tt.b)
-		if result != tt.result {
-			t.Errorf("IsIn(%d, %v)=%v, wanted: %v",
-				tt.a, tt.b, result, tt.result)
 		}
 	}
 }
@@ -503,35 +440,33 @@ func TestSplitOffset_OK(t *testing.T) {
 
 func TestIntersectionSlot(t *testing.T) {
 	testCases := []struct {
-		setA []types.Slot
-		setB []types.Slot
-		setC []types.Slot
-		out  []types.Slot
+		setA []primitives.Slot
+		setB []primitives.Slot
+		setC []primitives.Slot
+		out  []primitives.Slot
 	}{
-		{[]types.Slot{2, 3, 5}, []types.Slot{3}, []types.Slot{3}, []types.Slot{3}},
-		{[]types.Slot{2, 3, 5}, []types.Slot{3, 5}, []types.Slot{5}, []types.Slot{5}},
-		{[]types.Slot{2, 3, 5}, []types.Slot{3, 5}, []types.Slot{3, 5}, []types.Slot{3, 5}},
-		{[]types.Slot{2, 3, 5}, []types.Slot{5, 3, 2}, []types.Slot{3, 2, 5}, []types.Slot{2, 3, 5}},
-		{[]types.Slot{3, 2, 5}, []types.Slot{5, 3, 2}, []types.Slot{3, 2, 5}, []types.Slot{2, 3, 5}},
-		{[]types.Slot{3, 3, 5}, []types.Slot{5, 3, 2}, []types.Slot{3, 2, 5}, []types.Slot{3, 5}},
-		{[]types.Slot{2, 3, 5}, []types.Slot{2, 3, 5}, []types.Slot{2, 3, 5}, []types.Slot{2, 3, 5}},
-		{[]types.Slot{2, 3, 5}, []types.Slot{}, []types.Slot{}, []types.Slot{}},
-		{[]types.Slot{2, 3, 5}, []types.Slot{2, 3, 5}, []types.Slot{}, []types.Slot{}},
-		{[]types.Slot{2, 3}, []types.Slot{2, 3, 5}, []types.Slot{5}, []types.Slot{}},
-		{[]types.Slot{2, 2, 2}, []types.Slot{2, 2, 2}, []types.Slot{}, []types.Slot{}},
-		{[]types.Slot{}, []types.Slot{2, 3, 5}, []types.Slot{}, []types.Slot{}},
-		{[]types.Slot{}, []types.Slot{}, []types.Slot{}, []types.Slot{}},
-		{[]types.Slot{1}, []types.Slot{1}, []types.Slot{}, []types.Slot{}},
-		{[]types.Slot{1, 1, 1}, []types.Slot{1, 1}, []types.Slot{1, 2, 3}, []types.Slot{1}},
+		{[]primitives.Slot{2, 3, 5}, []primitives.Slot{3}, []primitives.Slot{3}, []primitives.Slot{3}},
+		{[]primitives.Slot{2, 3, 5}, []primitives.Slot{3, 5}, []primitives.Slot{5}, []primitives.Slot{5}},
+		{[]primitives.Slot{2, 3, 5}, []primitives.Slot{3, 5}, []primitives.Slot{3, 5}, []primitives.Slot{3, 5}},
+		{[]primitives.Slot{2, 3, 5}, []primitives.Slot{5, 3, 2}, []primitives.Slot{3, 2, 5}, []primitives.Slot{2, 3, 5}},
+		{[]primitives.Slot{3, 2, 5}, []primitives.Slot{5, 3, 2}, []primitives.Slot{3, 2, 5}, []primitives.Slot{2, 3, 5}},
+		{[]primitives.Slot{3, 3, 5}, []primitives.Slot{5, 3, 2}, []primitives.Slot{3, 2, 5}, []primitives.Slot{3, 5}},
+		{[]primitives.Slot{2, 3, 5}, []primitives.Slot{2, 3, 5}, []primitives.Slot{2, 3, 5}, []primitives.Slot{2, 3, 5}},
+		{[]primitives.Slot{2, 3, 5}, []primitives.Slot{}, []primitives.Slot{}, []primitives.Slot{}},
+		{[]primitives.Slot{2, 3, 5}, []primitives.Slot{2, 3, 5}, []primitives.Slot{}, []primitives.Slot{}},
+		{[]primitives.Slot{2, 3}, []primitives.Slot{2, 3, 5}, []primitives.Slot{5}, []primitives.Slot{}},
+		{[]primitives.Slot{2, 2, 2}, []primitives.Slot{2, 2, 2}, []primitives.Slot{}, []primitives.Slot{}},
+		{[]primitives.Slot{}, []primitives.Slot{2, 3, 5}, []primitives.Slot{}, []primitives.Slot{}},
+		{[]primitives.Slot{}, []primitives.Slot{}, []primitives.Slot{}, []primitives.Slot{}},
+		{[]primitives.Slot{1}, []primitives.Slot{1}, []primitives.Slot{}, []primitives.Slot{}},
+		{[]primitives.Slot{1, 1, 1}, []primitives.Slot{1, 1}, []primitives.Slot{1, 2, 3}, []primitives.Slot{1}},
 	}
 	for _, tt := range testCases {
-		setA := append([]types.Slot{}, tt.setA...)
-		setB := append([]types.Slot{}, tt.setB...)
-		setC := append([]types.Slot{}, tt.setC...)
+		setA := slices.Clone(tt.setA)
+		setB := slices.Clone(tt.setB)
+		setC := slices.Clone(tt.setC)
 		result := slice.IntersectionSlot(setA, setB, setC)
-		sort.Slice(result, func(i, j int) bool {
-			return result[i] < result[j]
-		})
+		slices.Sort(result)
 		if !reflect.DeepEqual(result, tt.out) {
 			t.Errorf("got %d, want %d", result, tt.out)
 		}
@@ -549,17 +484,17 @@ func TestIntersectionSlot(t *testing.T) {
 
 func TestNotSlot(t *testing.T) {
 	testCases := []struct {
-		setA []types.Slot
-		setB []types.Slot
-		out  []types.Slot
+		setA []primitives.Slot
+		setB []primitives.Slot
+		out  []primitives.Slot
 	}{
-		{[]types.Slot{4, 6}, []types.Slot{2, 3, 5, 4, 6}, []types.Slot{2, 3, 5}},
-		{[]types.Slot{3, 5}, []types.Slot{2, 3, 5}, []types.Slot{2}},
-		{[]types.Slot{2, 3, 5}, []types.Slot{2, 3, 5}, []types.Slot{}},
-		{[]types.Slot{2}, []types.Slot{2, 3, 5}, []types.Slot{3, 5}},
-		{[]types.Slot{}, []types.Slot{2, 3, 5}, []types.Slot{2, 3, 5}},
-		{[]types.Slot{}, []types.Slot{}, []types.Slot{}},
-		{[]types.Slot{1}, []types.Slot{1}, []types.Slot{}},
+		{[]primitives.Slot{4, 6}, []primitives.Slot{2, 3, 5, 4, 6}, []primitives.Slot{2, 3, 5}},
+		{[]primitives.Slot{3, 5}, []primitives.Slot{2, 3, 5}, []primitives.Slot{2}},
+		{[]primitives.Slot{2, 3, 5}, []primitives.Slot{2, 3, 5}, []primitives.Slot{}},
+		{[]primitives.Slot{2}, []primitives.Slot{2, 3, 5}, []primitives.Slot{3, 5}},
+		{[]primitives.Slot{}, []primitives.Slot{2, 3, 5}, []primitives.Slot{2, 3, 5}},
+		{[]primitives.Slot{}, []primitives.Slot{}, []primitives.Slot{}},
+		{[]primitives.Slot{1}, []primitives.Slot{1}, []primitives.Slot{}},
 	}
 	for _, tt := range testCases {
 		result := slice.NotSlot(tt.setA, tt.setB)
@@ -567,35 +502,4 @@ func TestNotSlot(t *testing.T) {
 			t.Errorf("got %d, want %d", result, tt.out)
 		}
 	}
-}
-
-func TestIsInSlots(t *testing.T) {
-	testCases := []struct {
-		a      types.Slot
-		b      []types.Slot
-		result bool
-	}{
-		{0, []types.Slot{}, false},
-		{0, []types.Slot{0}, true},
-		{4, []types.Slot{2, 3, 5, 4, 6}, true},
-		{100, []types.Slot{2, 3, 5, 4, 6}, false},
-	}
-	for _, tt := range testCases {
-		result := slice.IsInSlots(tt.a, tt.b)
-		if result != tt.result {
-			t.Errorf("IsIn(%d, %v)=%v, wanted: %v",
-				tt.a, tt.b, result, tt.result)
-		}
-	}
-}
-
-func TestUnique(t *testing.T) {
-	t.Run("string", func(t *testing.T) {
-		result := slice.Unique[string]([]string{"a", "b", "a"})
-		require.DeepEqual(t, []string{"a", "b"}, result)
-	})
-	t.Run("uint64", func(t *testing.T) {
-		result := slice.Unique[uint64]([]uint64{1, 2, 1})
-		require.DeepEqual(t, []uint64{1, 2}, result)
-	})
 }

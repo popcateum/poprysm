@@ -3,7 +3,7 @@
 package blst
 
 import (
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls/common"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls/common"
 )
 
 // This stub file exists until build issues can be resolved for libfuzz.
@@ -128,8 +128,23 @@ func AggregateMultiplePubkeys(pubs []common.PublicKey) common.PublicKey {
 	panic(err)
 }
 
+// SubtractPublicKey -- stub
+func SubtractPublicKey(_, _ common.PublicKey) common.PublicKey {
+	panic(err)
+}
+
 // AggregateCompressedSignatures -- stub
 func AggregateCompressedSignatures(multiSigs [][]byte) (common.Signature, error) {
+	panic(err)
+}
+
+// AggregateRandomized -- stub
+func AggregateRandomized(_ [][]byte, _ []common.PublicKey) (common.Signature, common.PublicKey, error) {
+	panic(err)
+}
+
+// VerifySignature -- stub
+func VerifySignature(_ []byte, _ [32]byte, _ common.PublicKey) (bool, error) {
 	panic(err)
 }
 

@@ -1,22 +1,24 @@
 package equality
 
 import (
+	"bytes"
 	"reflect"
 	"unsafe"
 
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
 	"google.golang.org/protobuf/proto"
 )
 
 // During deepValueEqual, must keep track of checks that are
 // in progress. The comparison algorithm assumes that all
-// checks in progress are true when it reencounters them.
+// checks in progress are true when it re-encounters them.
 // Visited comparisons are stored in a map indexed by visit.
 type visit struct {
 	a1  unsafe.Pointer // #nosec G103 -- Test use only
 	a2  unsafe.Pointer // #nosec G103 -- Test use only
 	typ reflect.Type
 }
+
+var protoMessageType = reflect.TypeFor[proto.Message]()
 
 // Copyright 2009 The Go Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
@@ -27,7 +29,7 @@ type visit struct {
 // intricacies when determining equality of empty values.
 //
 // Tests for deep equality using reflected types. The map argument tracks
-// comparisons that have already been seen, which allows short circuiting on
+// comparisons that have already been seen, which allows short-circuiting on
 // recursive types.
 func deepValueEqual(v1, v2 reflect.Value, visited map[visit]bool, depth int) bool {
 	if !v1.IsValid() || !v2.IsValid() {
@@ -36,12 +38,15 @@ func deepValueEqual(v1, v2 reflect.Value, visited map[visit]bool, depth int) boo
 	if v1.Type() != v2.Type() {
 		return false
 	}
+	if v1.Type().Implements(protoMessageType) {
+		return deepValueEqualExportedOnly(v1, v2, visited, depth)
+	}
 	// We want to avoid putting more in the visited map than we need to.
 	// For any possible reference cycle that might be encountered,
 	// hard(t) needs to return true for at least one of the types in the cycle.
 	hard := func(k reflect.Kind) bool {
 		switch k {
-		case reflect.Slice, reflect.Ptr, reflect.Interface:
+		case reflect.Slice, reflect.Pointer, reflect.Interface:
 			return true
 		}
 		return false
@@ -92,6 +97,9 @@ func deepValueEqual(v1, v2 reflect.Value, visited map[visit]bool, depth int) boo
 		if v1.Pointer() == v2.Pointer() {
 			return true
 		}
+		if eq, ok := flatSliceEqual(v1, v2); ok {
+			return eq
+		}
 		for i := 0; i < v1.Len(); i++ {
 			if !deepValueEqual(v1.Index(i), v2.Index(i), visited, depth+1) {
 				return false
@@ -103,7 +111,7 @@ func deepValueEqual(v1, v2 reflect.Value, visited map[visit]bool, depth int) boo
 			return v1.IsNil() == v2.IsNil()
 		}
 		return deepValueEqual(v1.Elem(), v2.Elem(), visited, depth+1)
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if v1.Pointer() == v2.Pointer() {
 			return true
 		}
@@ -132,7 +140,7 @@ func deepValueEqualExportedOnly(v1, v2 reflect.Value, visited map[visit]bool, de
 	// hard(t) needs to return true for at least one of the types in the cycle.
 	hard := func(k reflect.Kind) bool {
 		switch k {
-		case reflect.Slice, reflect.Ptr, reflect.Interface:
+		case reflect.Slice, reflect.Pointer, reflect.Interface:
 			return true
 		}
 		return false
@@ -182,6 +190,9 @@ func deepValueEqualExportedOnly(v1, v2 reflect.Value, visited map[visit]bool, de
 		if v1.Pointer() == v2.Pointer() {
 			return true
 		}
+		if eq, ok := flatSliceEqual(v1, v2); ok {
+			return eq
+		}
 		for i := 0; i < v1.Len(); i++ {
 			if !deepValueEqualExportedOnly(v1.Index(i), v2.Index(i), visited, depth+1) {
 				return false
@@ -193,7 +204,7 @@ func deepValueEqualExportedOnly(v1, v2 reflect.Value, visited map[visit]bool, de
 			return v1.IsNil() == v2.IsNil()
 		}
 		return deepValueEqualExportedOnly(v1.Elem(), v2.Elem(), visited, depth+1)
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if v1.Pointer() == v2.Pointer() {
 			return true
 		}
@@ -221,17 +232,7 @@ func deepValueBaseTypeEqual(v1, v2 reflect.Value) bool {
 	case reflect.String:
 		return v1.String() == v2.String()
 	case reflect.Uint64:
-		switch v1.Type().Name() {
-		case "Epoch":
-			return v1.Interface().(types.Epoch) == v2.Interface().(types.Epoch)
-		case "Slot":
-			return v1.Interface().(types.Slot) == v2.Interface().(types.Slot)
-		case "ValidatorIndex":
-			return v1.Interface().(types.ValidatorIndex) == v2.Interface().(types.ValidatorIndex)
-		case "CommitteeIndex":
-			return v1.Interface().(types.CommitteeIndex) == v2.Interface().(types.CommitteeIndex)
-		}
-		return v1.Interface().(uint64) == v2.Interface().(uint64)
+		return v1.Uint() == v2.Uint()
 	case reflect.Uint32:
 		return v1.Interface().(uint32) == v2.Interface().(uint32)
 	case reflect.Int32:
@@ -247,7 +248,35 @@ func deepValueBaseTypeEqual(v1, v2 reflect.Value) bool {
 	}
 }
 
-// DeepEqual reports whether two SSZ-able values x and y are ``deeply equal,'' defined as follows:
+// flatSliceEqual compares the slice shapes that dominate a beacon state ([]byte, [][]byte and
+// []uint64) without recursing per element. ok is false when v1 is some other slice type.
+// Callers have already handled nil/empty and length mismatches.
+func flatSliceEqual(v1, v2 reflect.Value) (equal, ok bool) {
+	switch elem := v1.Type().Elem(); elem.Kind() {
+	case reflect.Uint8:
+		return bytes.Equal(v1.Bytes(), v2.Bytes()), true
+	case reflect.Uint64:
+		for i := 0; i < v1.Len(); i++ {
+			if v1.Index(i).Uint() != v2.Index(i).Uint() {
+				return false, true
+			}
+		}
+		return true, true
+	case reflect.Slice:
+		if elem.Elem().Kind() != reflect.Uint8 {
+			return false, false
+		}
+		for i := 0; i < v1.Len(); i++ {
+			if !bytes.Equal(v1.Index(i).Bytes(), v2.Index(i).Bytes()) {
+				return false, true
+			}
+		}
+		return true, true
+	}
+	return false, false
+}
+
+// DeepEqual reports whether two SSZ-able values x and y are “deeply equal,” defined as follows:
 // Two values of identical type are deeply equal if one of the following cases applies:
 //
 // Values of distinct types are never deeply equal.
@@ -256,6 +285,7 @@ func deepValueBaseTypeEqual(v1, v2 reflect.Value) bool {
 //
 // Struct values are deeply equal if their corresponding fields,
 // both exported and unexported, are deeply equal.
+// Protobuf messages are the exception - only their exported fields are compared.
 //
 // Interface values are deeply equal if they hold deeply equal concrete values.
 //
@@ -273,7 +303,7 @@ func deepValueBaseTypeEqual(v1, v2 reflect.Value) bool {
 // In general DeepEqual is a recursive relaxation of Go's == operator.
 // However, this idea is impossible to implement without some inconsistency.
 // Specifically, it is possible for a value to be unequal to itself,
-// either because it is of func type (uncomparable in general)
+// either because it is of func type (incomparable in general)
 // or because it is a floating-point NaN value (not equal to itself in floating-point comparison),
 // or because it is an array, struct, or interface containing
 // such a value.
@@ -294,7 +324,7 @@ func deepValueBaseTypeEqual(v1, v2 reflect.Value) bool {
 //
 // Credits go to the Go team as this is an extension of the official Go source code's
 // reflect.DeepEqual function to handle special SSZ edge cases.
-func DeepEqual(x, y interface{}) bool {
+func DeepEqual(x, y any) bool {
 	if x == nil || y == nil {
 		return x == y
 	}
@@ -303,21 +333,5 @@ func DeepEqual(x, y interface{}) bool {
 	if v1.Type() != v2.Type() {
 		return false
 	}
-	if IsProto(x) && IsProto(y) {
-		// Exclude unexported fields for protos.
-		return deepValueEqualExportedOnly(v1, v2, make(map[visit]bool), 0)
-	}
 	return deepValueEqual(v1, v2, make(map[visit]bool), 0)
-}
-
-func IsProto(item interface{}) bool {
-	typ := reflect.TypeOf(item)
-	kind := typ.Kind()
-	if kind != reflect.Slice && kind != reflect.Array && kind != reflect.Map {
-		_, ok := item.(proto.Message)
-		return ok
-	}
-	elemTyp := typ.Elem()
-	modelType := reflect.TypeOf((*proto.Message)(nil)).Elem()
-	return elemTyp.Implements(modelType)
 }

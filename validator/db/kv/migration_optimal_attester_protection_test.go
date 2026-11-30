@@ -1,14 +1,13 @@
 package kv
 
 import (
-	"context"
 	"fmt"
 	"testing"
 
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -41,8 +40,8 @@ func Test_migrateOptimalAttesterProtectionUp(t *testing.T) {
 				pubKey := [fieldparams.BLSPubkeyLength]byte{1}
 				history := newDeprecatedAttestingHistory(0)
 				// Attest all epochs from genesis to 50.
-				numEpochs := types.Epoch(50)
-				for i := types.Epoch(1); i <= numEpochs; i++ {
+				numEpochs := primitives.Epoch(50)
+				for i := primitives.Epoch(1); i <= numEpochs; i++ {
 					var sr [32]byte
 					copy(sr[:], fmt.Sprintf("%d", i))
 					newHist, err := history.setTargetData(i, &deprecatedHistoryData{
@@ -82,7 +81,7 @@ func Test_migrateOptimalAttesterProtectionUp(t *testing.T) {
 					}
 
 					// Verify we have (source epoch, target epoch) pairs for epochs 0 to 50 correctly.
-					for sourceEpoch := uint64(0); sourceEpoch < numEpochs; sourceEpoch++ {
+					for sourceEpoch := range numEpochs {
 						sourceEpochBytes := bytesutil.Uint64ToBytesBigEndian(sourceEpoch)
 						targetEpochBytes := sourceEpochsBucket.Get(sourceEpochBytes)
 						targetEpoch := bytesutil.BytesToUint64BigEndian(targetEpochBytes)
@@ -96,12 +95,12 @@ func Test_migrateOptimalAttesterProtectionUp(t *testing.T) {
 		{
 			name: "partial data saved for both types still completes the migration successfully",
 			setup: func(t *testing.T, validatorDB *Store) {
-				ctx := context.Background()
+				ctx := t.Context()
 				pubKey := [fieldparams.BLSPubkeyLength]byte{1}
 				history := newDeprecatedAttestingHistory(0)
 				// Attest all epochs from genesis to 50.
-				numEpochs := types.Epoch(50)
-				for i := types.Epoch(1); i <= numEpochs; i++ {
+				numEpochs := primitives.Epoch(50)
+				for i := primitives.Epoch(1); i <= numEpochs; i++ {
 					var sr [32]byte
 					copy(sr[:], fmt.Sprintf("%d", i))
 					newHist, err := history.setTargetData(i, &deprecatedHistoryData{
@@ -184,7 +183,7 @@ func Test_migrateOptimalAttesterProtectionUp(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			validatorDB := setupDB(t, nil)
 			tt.setup(t, validatorDB)
-			require.NoError(t, validatorDB.migrateOptimalAttesterProtectionUp(context.Background()))
+			require.NoError(t, validatorDB.migrateOptimalAttesterProtectionUp(t.Context()))
 			tt.eval(t, validatorDB)
 		})
 	}
@@ -281,7 +280,7 @@ func Test_migrateOptimalAttesterProtectionDown(t *testing.T) {
 						highestEpoch, err := attestingHistory.getLatestEpochWritten()
 						require.NoError(t, err)
 						// Verify the highest epoch written is 50 from the setup stage.
-						require.Equal(t, types.Epoch(50), highestEpoch)
+						require.Equal(t, primitives.Epoch(50), highestEpoch)
 					}
 					return nil
 				})
@@ -293,7 +292,7 @@ func Test_migrateOptimalAttesterProtectionDown(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			validatorDB := setupDB(t, nil)
 			tt.setup(t, validatorDB)
-			require.NoError(t, validatorDB.migrateOptimalAttesterProtectionDown(context.Background()))
+			require.NoError(t, validatorDB.migrateOptimalAttesterProtectionDown(t.Context()))
 			tt.eval(t, validatorDB)
 		})
 	}

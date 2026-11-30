@@ -4,19 +4,21 @@ import (
 	"context"
 	"fmt"
 
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/time/slots"
+	"github.com/OffchainLabs/prysm/v7/validator/client/iface"
+	"github.com/pkg/errors"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/time/slots"
 	"github.com/sirupsen/logrus"
 )
 
 var (
-	// ValidatorStatusesGaugeVec used to track validator statuses by public key.
+	// ValidatorStatusesGaugeVec used to track validator statuses by public key and validator index.
 	ValidatorStatusesGaugeVec = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Namespace: "validator",
@@ -24,7 +26,7 @@ var (
 			Help:      "validator statuses: 0 UNKNOWN, 1 DEPOSITED, 2 PENDING, 3 ACTIVE, 4 EXITING, 5 SLASHING, 6 EXITED",
 		},
 		[]string{
-			"pubkey",
+			"pubkey", "index",
 		},
 	)
 	// ValidatorAggSuccessVec used to count successful aggregations.
@@ -67,11 +69,11 @@ var (
 			"pubkey",
 		},
 	)
-	// ValidatorProposeFailVecSlasher used to count failed proposals by slashing protection.
-	ValidatorProposeFailVecSlasher = promauto.NewCounterVec(
+	// ValidatorProposeEnvelopeFailVec used to count failed self-build envelope submissions.
+	ValidatorProposeEnvelopeFailVec = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "validator_proposals_rejected_total",
-			Help: "Count the block proposals rejected by slashing protection.",
+			Namespace: "validator",
+			Name:      "failed_envelope_submissions",
 		},
 		[]string{
 			"pubkey",
@@ -158,16 +160,6 @@ var (
 			"pubkey",
 		},
 	)
-	// ValidatorAttestFailVecSlasher used to count failed attestations by slashing protection.
-	ValidatorAttestFailVecSlasher = promauto.NewCounterVec(
-		prometheus.CounterOpts{
-			Name: "validator_attestations_rejected_total",
-			Help: "Count the attestations rejected by slashing protection.",
-		},
-		[]string{
-			"pubkey",
-		},
-	)
 	// ValidatorNextAttestationSlotGaugeVec used to track validator statuses by public key.
 	ValidatorNextAttestationSlotGaugeVec = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{
@@ -190,16 +182,62 @@ var (
 			"pubkey",
 		},
 	)
+	// ValidatorInSyncCommitteeGaugeVec used to track whether validator is in the current sync committee.
+	ValidatorInSyncCommitteeGaugeVec = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: "validator",
+			Name:      "in_sync_committee",
+			Help:      "validator sync committee.New in Altair hard fork",
+		},
+		[]string{
+			"pubkey",
+		},
+	)
+	// ValidatorInNextSyncCommitteeGaugeVec used to track whether validator is in the next sync committee.
+	ValidatorInNextSyncCommitteeGaugeVec = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: "validator",
+			Name:      "in_next_sync_committee",
+			Help:      "validator next sync committee. New in Altair hard fork",
+		},
+		[]string{
+			"pubkey",
+		},
+	)
 	// ValidatorInactivityScoreGaugeVec used to track validator inactivity scores.
 	ValidatorInactivityScoreGaugeVec = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Namespace: "validator",
 			Name:      "inactivity_score",
-			Help:      "Validator inactivity score. 0 is optimum number. New in Altair hardfork",
+			Help:      "Validator inactivity score. 0 is optimum number. New in Altair hard fork",
 		},
 		[]string{
 			"pubkey",
 		},
+	)
+	validatorPayloadAttestationSubmissionTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: "validator",
+			Name:      "payload_attestation_submission_total",
+			Help:      "The number of payload attestation submissions by result in the validator client.",
+		},
+		[]string{"result"},
+	)
+	validatorPayloadAttestationRetryTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: "validator",
+			Name:      "payload_attestation_data_retry_total",
+			Help:      "The number of payload attestation data requests retried at the PTC deadline, by outcome.",
+		},
+		[]string{"outcome"},
+	)
+	validatorSelfBuildEnvelopeSubmissionTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: "validator",
+			Name:      "self_build_envelope_submission_total",
+			Help:      "The number of self-build execution payload envelope submissions by result.",
+		},
+		[]string{"result"},
 	)
 )
 
@@ -207,18 +245,18 @@ var (
 // responsibilities throughout the beacon chain's lifecycle. It logs absolute accrued rewards
 // and penalties over time, percentage gain/loss, and gives the end user a better idea
 // of how the validator performs with respect to the rest.
-func (v *validator) LogValidatorGainsAndLosses(ctx context.Context, slot types.Slot) error {
+func (v *validator) LogValidatorGainsAndLosses(ctx context.Context, slot primitives.Slot) error {
 	if !slots.IsEpochEnd(slot) || slot <= params.BeaconConfig().SlotsPerEpoch {
 		// Do nothing unless we are at the end of the epoch, and not in the first epoch.
 		return nil
 	}
-	if !v.logValidatorBalances {
+	if !v.logValidatorPerformance {
 		return nil
 	}
 
 	var pks [][fieldparams.BLSPubkeyLength]byte
 	var err error
-	pks, err = v.keyManager.FetchValidatingPublicKeys(ctx)
+	pks, err = v.km.FetchValidatingPublicKeys(ctx)
 	if err != nil {
 		return err
 	}
@@ -227,40 +265,46 @@ func (v *validator) LogValidatorGainsAndLosses(ctx context.Context, slot types.S
 	req := &ethpb.ValidatorPerformanceRequest{
 		PublicKeys: pubKeys,
 	}
-	resp, err := v.beaconClient.GetValidatorPerformance(ctx, req)
+	resp, err := v.chainClient.ValidatorPerformance(ctx, req)
 	if err != nil {
+		if errors.Is(err, iface.ErrNotSupported) {
+			log.WithError(err).Debug("Skipping validator performance metric for non-Prysm beacon node")
+			return nil
+		}
 		return err
 	}
 
 	if v.emitAccountMetrics {
+		// There is no distinction between unknown and pending validators here.
+		// The balance is recorded as 0, as this metric is the effective balance of a participating validator.
 		for _, missingPubKey := range resp.MissingValidators {
 			fmtKey := fmt.Sprintf("%#x", missingPubKey)
 			ValidatorBalancesGaugeVec.WithLabelValues(fmtKey).Set(0)
 		}
 	}
 
-	prevEpoch := types.Epoch(0)
+	prevEpoch := primitives.Epoch(0)
 	if slot >= params.BeaconConfig().SlotsPerEpoch {
-		prevEpoch = types.Epoch(slot/params.BeaconConfig().SlotsPerEpoch) - 1
+		prevEpoch = primitives.Epoch(slot/params.BeaconConfig().SlotsPerEpoch) - 1
 		if uint64(v.voteStats.startEpoch) == ^uint64(0) { // Handles unknown first epoch.
 			v.voteStats.startEpoch = prevEpoch
 		}
 	}
-	v.prevBalanceLock.Lock()
+	v.prevEpochBalancesLock.Lock()
 	for i, pubKey := range resp.PublicKeys {
 		v.logForEachValidator(i, pubKey, resp, slot, prevEpoch)
 	}
-	v.prevBalanceLock.Unlock()
+	v.prevEpochBalancesLock.Unlock()
 
 	v.UpdateLogAggregateStats(resp, slot)
 	return nil
 }
 
-func (v *validator) logForEachValidator(index int, pubKey []byte, resp *ethpb.ValidatorPerformanceResponse, slot types.Slot, prevEpoch types.Epoch) {
+func (v *validator) logForEachValidator(index int, pubKey []byte, resp *ethpb.ValidatorPerformanceResponse, slot primitives.Slot, prevEpoch primitives.Epoch) {
 	truncatedKey := fmt.Sprintf("%#x", bytesutil.Trunc(pubKey))
 	pubKeyBytes := bytesutil.ToBytes48(pubKey)
 	if slot < params.BeaconConfig().SlotsPerEpoch {
-		v.prevBalance[pubKeyBytes] = params.BeaconConfig().MaxEffectiveBalance
+		v.prevEpochBalances[pubKeyBytes] = params.BeaconConfig().MaxEffectiveBalance
 	}
 
 	// Safely load data from response with slice out of bounds checks. The server should return
@@ -274,7 +318,7 @@ func (v *validator) logForEachValidator(index int, pubKey []byte, resp *ethpb.Va
 	if index < len(resp.BalancesBeforeEpochTransition) {
 		balBeforeEpoch = resp.BalancesBeforeEpochTransition[index]
 	} else {
-		log.WithField("pubKey", truncatedKey).Warn("Missing balance before epoch transition")
+		log.WithField("pubkey", truncatedKey).Warn("Missing balance before epoch transition")
 	}
 	if index < len(resp.BalancesAfterEpochTransition) {
 		balAfterEpoch = resp.BalancesAfterEpochTransition[index]
@@ -282,17 +326,17 @@ func (v *validator) logForEachValidator(index int, pubKey []byte, resp *ethpb.Va
 	if index < len(resp.CorrectlyVotedSource) {
 		correctlyVotedSource = resp.CorrectlyVotedSource[index]
 	} else {
-		log.WithField("pubKey", truncatedKey).Warn("Missing correctly voted source")
+		log.WithField("pubkey", truncatedKey).Warn("Missing correctly voted source")
 	}
 	if index < len(resp.CorrectlyVotedTarget) {
 		correctlyVotedTarget = resp.CorrectlyVotedTarget[index]
 	} else {
-		log.WithField("pubKey", truncatedKey).Warn("Missing correctly voted target")
+		log.WithField("pubkey", truncatedKey).Warn("Missing correctly voted target")
 	}
 	if index < len(resp.CorrectlyVotedHead) {
 		correctlyVotedHead = resp.CorrectlyVotedHead[index]
 	} else {
-		log.WithField("pubKey", truncatedKey).Warn("Missing correctly voted head")
+		log.WithField("pubkey", truncatedKey).Warn("Missing correctly voted head")
 	}
 
 	if _, ok := v.startBalances[pubKeyBytes]; !ok {
@@ -301,31 +345,31 @@ func (v *validator) logForEachValidator(index int, pubKey []byte, resp *ethpb.Va
 
 	fmtKey := fmt.Sprintf("%#x", pubKey)
 	gweiPerEth := float64(params.BeaconConfig().GweiPerEth)
-	if v.prevBalance[pubKeyBytes] > 0 {
+	if v.prevEpochBalances[pubKeyBytes] > 0 {
 		newBalance := float64(balAfterEpoch) / gweiPerEth
-		prevBalance := float64(balBeforeEpoch) / gweiPerEth
-		startBalance := float64(v.startBalances[pubKeyBytes]) / gweiPerEth
-		percentNet := (newBalance - prevBalance) / prevBalance
-		percentSinceStart := (newBalance - startBalance) / startBalance
+		diffGwei := float64(balAfterEpoch) - float64(balBeforeEpoch)
 
 		previousEpochSummaryFields := logrus.Fields{
-			"pubKey":                  truncatedKey,
-			"epoch":                   prevEpoch,
-			"correctlyVotedSource":    correctlyVotedSource,
-			"correctlyVotedTarget":    correctlyVotedTarget,
-			"correctlyVotedHead":      correctlyVotedHead,
-			"startBalance":            startBalance,
-			"oldBalance":              prevBalance,
-			"newBalance":              newBalance,
-			"percentChange":           fmt.Sprintf("%.5f%%", percentNet*100),
-			"percentChangeSinceStart": fmt.Sprintf("%.5f%%", percentSinceStart*100),
+			"pubkey":               truncatedKey,
+			"epoch":                prevEpoch,
+			"correctlyVotedSource": correctlyVotedSource,
+			"correctlyVotedTarget": correctlyVotedTarget,
+			"correctlyVotedHead":   correctlyVotedHead,
+			"diffGwei":             diffGwei,
+			"balanceEth":           fmt.Sprintf("%.9f", newBalance),
+		}
+
+		if votedSlot, ok := v.attestedSlot(prevEpoch, pubKeyBytes); ok {
+			previousEpochSummaryFields["slot"] = votedSlot
 		}
 
 		if slots.ToEpoch(slot) >= params.BeaconConfig().AltairForkEpoch {
 			if index < len(resp.InactivityScores) {
-				previousEpochSummaryFields["inactivityScore"] = resp.InactivityScores[index]
+				if inactivityScore := resp.InactivityScores[index]; inactivityScore != 0 {
+					previousEpochSummaryFields["inactivityScore"] = inactivityScore
+				}
 			} else {
-				log.WithField("pubKey", truncatedKey).Warn("Missing inactivity score")
+				log.WithField("pubkey", truncatedKey).Warn("Missing inactivity score")
 			}
 		}
 
@@ -356,13 +400,13 @@ func (v *validator) logForEachValidator(index int, pubKey []byte, resp *ethpb.Va
 			}
 		}
 	}
-	v.prevBalance[pubKeyBytes] = balBeforeEpoch
+	v.prevEpochBalances[pubKeyBytes] = balBeforeEpoch
 }
 
 // UpdateLogAggregateStats updates and logs the voteStats struct of a validator using the RPC response obtained from LogValidatorGainsAndLosses.
-func (v *validator) UpdateLogAggregateStats(resp *ethpb.ValidatorPerformanceResponse, slot types.Slot) {
+func (v *validator) UpdateLogAggregateStats(resp *ethpb.ValidatorPerformanceResponse, slot primitives.Slot) {
 	summary := &v.voteStats
-	currentEpoch := types.Epoch(slot / params.BeaconConfig().SlotsPerEpoch)
+	currentEpoch := primitives.Epoch(slot / params.BeaconConfig().SlotsPerEpoch)
 	var attested, correctSource, correctTarget, correctHead, inactivityScore int
 
 	for i := range resp.PublicKeys {
@@ -414,12 +458,12 @@ func (v *validator) UpdateLogAggregateStats(resp *ethpb.ValidatorPerformanceResp
 	log.WithFields(epochSummaryFields).Info("Previous epoch aggregated voting summary")
 
 	var totalStartBal, totalPrevBal uint64
-	v.prevBalanceLock.RLock()
+	v.prevEpochBalancesLock.RLock()
 	for i, val := range v.startBalances {
 		totalStartBal += val
-		totalPrevBal += v.prevBalance[i]
+		totalPrevBal += v.prevEpochBalances[i]
 	}
-	v.prevBalanceLock.RUnlock()
+	v.prevEpochBalancesLock.RUnlock()
 
 	if totalStartBal == 0 || summary.totalAttestedCount == 0 {
 		log.Error("Failed to print launch summary: one or more divisors is 0")

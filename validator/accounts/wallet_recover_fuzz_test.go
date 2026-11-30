@@ -1,11 +1,9 @@
-//go:build go1.18
-
 package accounts_test
 
 import (
 	"testing"
 
-	"github.com/prysmaticlabs/prysm/v3/validator/accounts"
+	"github.com/OffchainLabs/prysm/v7/validator/accounts"
 )
 
 func FuzzValidateMnemonic(f *testing.F) {

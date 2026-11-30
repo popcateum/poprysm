@@ -1,26 +1,19 @@
 package execution
 
 import (
-	"context"
 	"encoding/binary"
-	"math/big"
 	"testing"
-	"time"
 
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/cache/depositsnapshot"
+	testDB "github.com/OffchainLabs/prysm/v7/beacon-chain/db/testing"
+	mockExecution "github.com/OffchainLabs/prysm/v7/beacon-chain/execution/testing"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	contracts "github.com/OffchainLabs/prysm/v7/contracts/deposit"
+	"github.com/OffchainLabs/prysm/v7/contracts/deposit/mock"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
 	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/cache/depositcache"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/feed"
-	statefeed "github.com/prysmaticlabs/prysm/v3/beacon-chain/core/feed/state"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/db"
-	testDB "github.com/prysmaticlabs/prysm/v3/beacon-chain/db/testing"
-	mockExecution "github.com/prysmaticlabs/prysm/v3/beacon-chain/execution/testing"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	contracts "github.com/prysmaticlabs/prysm/v3/contracts/deposit"
-	"github.com/prysmaticlabs/prysm/v3/contracts/deposit/mock"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
 	logTest "github.com/sirupsen/logrus/hooks/test"
 )
 
@@ -31,7 +24,7 @@ func TestProcessDepositLog_OK(t *testing.T) {
 	require.NoError(t, err, "Unable to set up simulated backend")
 
 	beaconDB := testDB.SetupDB(t)
-	depositCache, err := depositcache.New()
+	depositCache, err := depositsnapshot.New()
 	require.NoError(t, err)
 
 	server, endpoint, err := mockExecution.SetupRPCServer()
@@ -39,7 +32,7 @@ func TestProcessDepositLog_OK(t *testing.T) {
 	t.Cleanup(func() {
 		server.Stop()
 	})
-	web3Service, err := NewService(context.Background(),
+	web3Service, err := NewService(t.Context(),
 		WithHttpEndpoint(endpoint),
 		WithDepositContractAddress(testAcc.ContractAddr),
 		WithDatabase(beaconDB),
@@ -47,7 +40,7 @@ func TestProcessDepositLog_OK(t *testing.T) {
 	)
 	require.NoError(t, err, "unable to setup web3 ETH1.0 chain service")
 	web3Service = setDefaultMocks(web3Service)
-	web3Service.depositContractCaller, err = contracts.NewDepositContractCaller(testAcc.ContractAddr, testAcc.Backend)
+	web3Service.depositContractCaller, err = contracts.NewDepositContractCaller(testAcc.ContractAddr, testAcc.Backend.Client())
 	require.NoError(t, err)
 
 	testAcc.Backend.Commit()
@@ -72,14 +65,14 @@ func TestProcessDepositLog_OK(t *testing.T) {
 		},
 	}
 
-	logs, err := testAcc.Backend.FilterLogs(web3Service.ctx, query)
+	logs, err := testAcc.Backend.Client().FilterLogs(web3Service.ctx, query)
 	require.NoError(t, err, "Unable to retrieve logs")
 
 	if len(logs) == 0 {
 		t.Fatal("no logs")
 	}
 
-	err = web3Service.ProcessLog(context.Background(), logs[0])
+	err = web3Service.ProcessLog(t.Context(), &logs[0])
 	require.NoError(t, err)
 
 	require.LogsDoNotContain(t, hook, "Could not unpack log")
@@ -100,7 +93,7 @@ func TestProcessDepositLog_InsertsPendingDeposit(t *testing.T) {
 	testAcc, err := mock.Setup()
 	require.NoError(t, err, "Unable to set up simulated backend")
 	beaconDB := testDB.SetupDB(t)
-	depositCache, err := depositcache.New()
+	depositCache, err := depositsnapshot.New()
 	require.NoError(t, err)
 	server, endpoint, err := mockExecution.SetupRPCServer()
 	require.NoError(t, err)
@@ -108,7 +101,7 @@ func TestProcessDepositLog_InsertsPendingDeposit(t *testing.T) {
 		server.Stop()
 	})
 
-	web3Service, err := NewService(context.Background(),
+	web3Service, err := NewService(t.Context(),
 		WithHttpEndpoint(endpoint),
 		WithDepositContractAddress(testAcc.ContractAddr),
 		WithDatabase(beaconDB),
@@ -116,7 +109,7 @@ func TestProcessDepositLog_InsertsPendingDeposit(t *testing.T) {
 	)
 	require.NoError(t, err, "unable to setup web3 ETH1.0 chain service")
 	web3Service = setDefaultMocks(web3Service)
-	web3Service.depositContractCaller, err = contracts.NewDepositContractCaller(testAcc.ContractAddr, testAcc.Backend)
+	web3Service.depositContractCaller, err = contracts.NewDepositContractCaller(testAcc.ContractAddr, testAcc.Backend.Client())
 	require.NoError(t, err)
 
 	testAcc.Backend.Commit()
@@ -144,17 +137,15 @@ func TestProcessDepositLog_InsertsPendingDeposit(t *testing.T) {
 		},
 	}
 
-	logs, err := testAcc.Backend.FilterLogs(web3Service.ctx, query)
+	logs, err := testAcc.Backend.Client().FilterLogs(web3Service.ctx, query)
 	require.NoError(t, err, "Unable to retrieve logs")
 
-	web3Service.chainStartData.Chainstarted = true
-
-	err = web3Service.ProcessDepositLog(context.Background(), logs[0])
+	err = web3Service.ProcessDepositLog(t.Context(), &logs[0])
 	require.NoError(t, err)
-	err = web3Service.ProcessDepositLog(context.Background(), logs[1])
+	err = web3Service.ProcessDepositLog(t.Context(), &logs[1])
 	require.NoError(t, err)
 
-	pendingDeposits := web3Service.cfg.depositCache.PendingDeposits(context.Background(), nil /*blockNum*/)
+	pendingDeposits := web3Service.cfg.depositCache.PendingDeposits(t.Context(), nil /*blockNum*/)
 	require.Equal(t, 2, len(pendingDeposits), "Unexpected number of deposits")
 
 	hook.Reset()
@@ -169,14 +160,14 @@ func TestUnpackDepositLogData_OK(t *testing.T) {
 	t.Cleanup(func() {
 		server.Stop()
 	})
-	web3Service, err := NewService(context.Background(),
+	web3Service, err := NewService(t.Context(),
 		WithHttpEndpoint(endpoint),
 		WithDepositContractAddress(testAcc.ContractAddr),
 		WithDatabase(beaconDB),
 	)
 	require.NoError(t, err, "unable to setup web3 ETH1.0 chain service")
 	web3Service = setDefaultMocks(web3Service)
-	web3Service.depositContractCaller, err = contracts.NewDepositContractCaller(testAcc.ContractAddr, testAcc.Backend)
+	web3Service.depositContractCaller, err = contracts.NewDepositContractCaller(testAcc.ContractAddr, testAcc.Backend.Client())
 	require.NoError(t, err)
 
 	testAcc.Backend.Commit()
@@ -199,7 +190,7 @@ func TestUnpackDepositLogData_OK(t *testing.T) {
 		},
 	}
 
-	logz, err := testAcc.Backend.FilterLogs(web3Service.ctx, query)
+	logz, err := testAcc.Backend.Client().FilterLogs(web3Service.ctx, query)
 	require.NoError(t, err, "Unable to retrieve logs")
 
 	loggedPubkey, withCreds, _, loggedSig, index, err := contracts.UnpackDepositLogData(logz[0].Data)
@@ -211,179 +202,12 @@ func TestUnpackDepositLogData_OK(t *testing.T) {
 	require.DeepEqual(t, data.WithdrawalCredentials, withCreds, "Withdrawal Credentials is not the same as the data that was put in")
 }
 
-func TestProcessETH2GenesisLog_8DuplicatePubkeys(t *testing.T) {
-	hook := logTest.NewGlobal()
-	testAcc, err := mock.Setup()
-	require.NoError(t, err, "Unable to set up simulated backend")
-	beaconDB := testDB.SetupDB(t)
-	depositCache, err := depositcache.New()
-	require.NoError(t, err)
-	server, endpoint, err := mockExecution.SetupRPCServer()
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		server.Stop()
-	})
-
-	web3Service, err := NewService(context.Background(),
-		WithHttpEndpoint(endpoint),
-		WithDepositContractAddress(testAcc.ContractAddr),
-		WithDatabase(beaconDB),
-		WithDepositCache(depositCache),
-	)
-	require.NoError(t, err, "unable to setup web3 ETH1.0 chain service")
-	web3Service = setDefaultMocks(web3Service)
-	web3Service.depositContractCaller, err = contracts.NewDepositContractCaller(testAcc.ContractAddr, testAcc.Backend)
-	require.NoError(t, err)
-
+func TestProcessPastLogs_ProcessesAllDeposits(t *testing.T) {
 	params.SetupTestConfigCleanup(t)
-	bConfig := params.MinimalSpecConfig().Copy()
-	bConfig.MinGenesisTime = 0
-	params.OverrideBeaconConfig(bConfig)
-
-	testAcc.Backend.Commit()
-	require.NoError(t, testAcc.Backend.AdjustTime(time.Duration(int64(time.Now().Nanosecond()))))
-
-	deposits, _, err := util.DeterministicDepositsAndKeys(1)
-	require.NoError(t, err)
-	_, depositRoots, err := util.DeterministicDepositTrie(len(deposits))
-	require.NoError(t, err)
-	data := deposits[0].Data
-
-	testAcc.TxOpts.Value = mock.Amount32Eth()
-	testAcc.TxOpts.GasLimit = 1000000
-
-	// 64 Validators are used as size required for beacon-chain to start. This number
-	// is defined in the deposit contract as the number required for the testnet. The actual number
-	// is 2**14
-	for i := 0; i < depositsReqForChainStart; i++ {
-		testAcc.TxOpts.Value = mock.Amount32Eth()
-		_, err = testAcc.Contract.Deposit(testAcc.TxOpts, data.PublicKey, data.WithdrawalCredentials, data.Signature, depositRoots[0])
-		require.NoError(t, err, "Could not deposit to deposit contract")
-
-		testAcc.Backend.Commit()
-	}
-
-	query := ethereum.FilterQuery{
-		Addresses: []common.Address{
-			web3Service.cfg.depositContractAddr,
-		},
-	}
-
-	logs, err := testAcc.Backend.FilterLogs(web3Service.ctx, query)
-	require.NoError(t, err, "Unable to retrieve logs")
-
-	for _, log := range logs {
-		err = web3Service.ProcessLog(context.Background(), log)
-		require.NoError(t, err)
-	}
-	assert.Equal(t, false, web3Service.chainStartData.Chainstarted, "Genesis has been triggered despite being 8 duplicate keys")
-
-	require.LogsDoNotContain(t, hook, "Minimum number of validators reached for beacon-chain to start")
-	hook.Reset()
-}
-
-func TestProcessETH2GenesisLog(t *testing.T) {
-	params.SetupTestConfigCleanup(t)
-	cfg := params.BeaconConfig().Copy()
-	cfg.GenesisDelay = 0
-	params.OverrideBeaconConfig(cfg)
-	hook := logTest.NewGlobal()
-	testAcc, err := mock.Setup()
-	require.NoError(t, err, "Unable to set up simulated backend")
-	beaconDB := testDB.SetupDB(t)
-	depositCache, err := depositcache.New()
-	require.NoError(t, err)
-
-	server, endpoint, err := mockExecution.SetupRPCServer()
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		server.Stop()
-	})
-	web3Service, err := NewService(context.Background(),
-		WithHttpEndpoint(endpoint),
-		WithDepositContractAddress(testAcc.ContractAddr),
-		WithDatabase(beaconDB),
-		WithDepositCache(depositCache),
-	)
-	require.NoError(t, err, "unable to setup web3 ETH1.0 chain service")
-	web3Service = setDefaultMocks(web3Service)
-	web3Service.depositContractCaller, err = contracts.NewDepositContractCaller(testAcc.ContractAddr, testAcc.Backend)
-	require.NoError(t, err)
-	params.SetupTestConfigCleanup(t)
-	bConfig := params.MinimalSpecConfig().Copy()
-	bConfig.MinGenesisTime = 0
-	params.OverrideBeaconConfig(bConfig)
-
-	testAcc.Backend.Commit()
-	require.NoError(t, testAcc.Backend.AdjustTime(time.Duration(int64(time.Now().Nanosecond()))))
-
-	deposits, _, err := util.DeterministicDepositsAndKeys(uint64(depositsReqForChainStart))
-	require.NoError(t, err)
-	_, roots, err := util.DeterministicDepositTrie(len(deposits))
-	require.NoError(t, err)
-
-	// 64 Validators are used as size required for beacon-chain to start. This number
-	// is defined in the deposit contract as the number required for the testnet. The actual number
-	// is 2**14
-	for i := 0; i < depositsReqForChainStart; i++ {
-		data := deposits[i].Data
-		testAcc.TxOpts.Value = mock.Amount32Eth()
-		testAcc.TxOpts.GasLimit = 1000000
-		_, err = testAcc.Contract.Deposit(testAcc.TxOpts, data.PublicKey, data.WithdrawalCredentials, data.Signature, roots[i])
-		require.NoError(t, err, "Could not deposit to deposit contract")
-
-		testAcc.Backend.Commit()
-	}
-
-	query := ethereum.FilterQuery{
-		Addresses: []common.Address{
-			web3Service.cfg.depositContractAddr,
-		},
-	}
-
-	logs, err := testAcc.Backend.FilterLogs(web3Service.ctx, query)
-	require.NoError(t, err, "Unable to retrieve logs")
-	require.Equal(t, depositsReqForChainStart, len(logs))
-
-	// Set up our subscriber now to listen for the chain started event.
-	stateChannel := make(chan *feed.Event, 1)
-	stateSub := web3Service.cfg.stateNotifier.StateFeed().Subscribe(stateChannel)
-	defer stateSub.Unsubscribe()
-
-	for _, log := range logs {
-		err = web3Service.ProcessLog(context.Background(), log)
-		require.NoError(t, err)
-	}
-
-	err = web3Service.ProcessETH1Block(context.Background(), big.NewInt(int64(logs[len(logs)-1].BlockNumber)))
-	require.NoError(t, err)
-
-	cachedDeposits := web3Service.chainStartData.ChainstartDeposits
-	require.Equal(t, depositsReqForChainStart, len(cachedDeposits))
-
-	// Receive the chain started event.
-	for started := false; !started; {
-		event := <-stateChannel
-		if event.Type == statefeed.ChainStarted {
-			started = true
-		}
-	}
-
-	require.LogsDoNotContain(t, hook, "Unable to unpack ChainStart log data")
-	require.LogsDoNotContain(t, hook, "Receipt root from log doesn't match the root saved in memory")
-	require.LogsDoNotContain(t, hook, "Invalid timestamp from log")
-	require.LogsContain(t, hook, "Minimum number of validators reached for beacon-chain to start")
-
-	hook.Reset()
-}
-
-func TestProcessETH2GenesisLog_CorrectNumOfDeposits(t *testing.T) {
-	params.SetupTestConfigCleanup(t)
-	hook := logTest.NewGlobal()
 	testAcc, err := mock.Setup()
 	require.NoError(t, err, "Unable to set up simulated backend")
 	kvStore := testDB.SetupDB(t)
-	depositCache, err := depositcache.New()
+	depositCache, err := depositsnapshot.New()
 	require.NoError(t, err)
 	server, endpoint, err := mockExecution.SetupRPCServer()
 	require.NoError(t, err)
@@ -391,7 +215,7 @@ func TestProcessETH2GenesisLog_CorrectNumOfDeposits(t *testing.T) {
 		server.Stop()
 	})
 
-	web3Service, err := NewService(context.Background(),
+	web3Service, err := NewService(t.Context(),
 		WithHttpEndpoint(endpoint),
 		WithDepositContractAddress(testAcc.ContractAddr),
 		WithDatabase(kvStore),
@@ -399,17 +223,18 @@ func TestProcessETH2GenesisLog_CorrectNumOfDeposits(t *testing.T) {
 	)
 	require.NoError(t, err, "unable to setup web3 ETH1.0 chain service")
 	web3Service = setDefaultMocks(web3Service)
-	web3Service.depositContractCaller, err = contracts.NewDepositContractCaller(testAcc.ContractAddr, testAcc.Backend)
+	web3Service.depositContractCaller, err = contracts.NewDepositContractCaller(testAcc.ContractAddr, testAcc.Backend.Client())
 	require.NoError(t, err)
 	web3Service.rpcClient = &mockExecution.RPCClient{Backend: testAcc.Backend}
-	web3Service.httpLogger = testAcc.Backend
-	web3Service.eth1DataFetcher = &goodFetcher{backend: testAcc.Backend}
+	web3Service.httpLogger = testAcc.Backend.Client()
 	web3Service.latestEth1Data.LastRequestedBlock = 0
-	web3Service.latestEth1Data.BlockHeight = testAcc.Backend.Blockchain().CurrentBlock().NumberU64()
-	web3Service.latestEth1Data.BlockTime = testAcc.Backend.Blockchain().CurrentBlock().Time()
+	block, err := testAcc.Backend.Client().BlockByNumber(t.Context(), nil)
+	require.NoError(t, err)
+	web3Service.latestEth1Data.BlockHeight = block.NumberU64()
+	web3Service.latestEth1Data.BlockTime = block.Time()
 	bConfig := params.MinimalSpecConfig().Copy()
 	bConfig.MinGenesisTime = 0
-	bConfig.SecondsPerETH1Block = 10
+	bConfig.SecondsPerETH1Block = 1
 	params.OverrideBeaconConfig(bConfig)
 	nConfig := params.BeaconNetworkConfig()
 	nConfig.ContractDeploymentBlock = 0
@@ -417,7 +242,7 @@ func TestProcessETH2GenesisLog_CorrectNumOfDeposits(t *testing.T) {
 
 	testAcc.Backend.Commit()
 
-	totalNumOfDeposits := depositsReqForChainStart + 30
+	totalNumOfDeposits := 94
 
 	deposits, _, err := util.DeterministicDepositsAndKeys(uint64(totalNumOfDeposits))
 	require.NoError(t, err)
@@ -425,10 +250,85 @@ func TestProcessETH2GenesisLog_CorrectNumOfDeposits(t *testing.T) {
 	require.NoError(t, err)
 	depositOffset := 5
 
-	// 64 Validators are used as size required for beacon-chain to start. This number
-	// is defined in the deposit contract as the number required for the testnet. The actual number
-	// is 2**14
-	for i := 0; i < totalNumOfDeposits; i++ {
+	for i := range totalNumOfDeposits {
+		data := deposits[i].Data
+		testAcc.TxOpts.Value = mock.Amount32Eth()
+		testAcc.TxOpts.GasLimit = 1000000
+		_, err = testAcc.Contract.Deposit(testAcc.TxOpts, data.PublicKey, data.WithdrawalCredentials, data.Signature, depositRoots[i])
+		require.NoError(t, err, "Could not deposit to deposit contract")
+		// pack 8 deposits into a block with an offset of
+		// 5
+		if (i+1)%8 == depositOffset {
+			testAcc.Backend.Commit()
+		}
+	}
+	// Mine the trailing deposits, then forward the chain past the follow distance.
+	testAcc.Backend.Commit()
+	for i := uint64(0); i < params.BeaconConfig().Eth1FollowDistance; i++ {
+		testAcc.Backend.Commit()
+	}
+	b, err := testAcc.Backend.Client().BlockByNumber(t.Context(), nil)
+	require.NoError(t, err)
+	web3Service.latestEth1Data.BlockHeight = b.NumberU64()
+	web3Service.latestEth1Data.BlockTime = b.Time()
+
+	require.NoError(t, web3Service.processPastLogs(t.Context()))
+
+	// Every deposit log behind the follow distance lands in the trie and the pending cache.
+	require.Equal(t, int64(totalNumOfDeposits-1), web3Service.lastReceivedMerkleIndex)
+	require.Equal(t, totalNumOfDeposits, len(web3Service.cfg.depositCache.PendingDeposits(t.Context(), nil)))
+}
+
+func TestProcessLogs_DepositRequestsStarted(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	hook := logTest.NewGlobal()
+	testAcc, err := mock.Setup()
+	require.NoError(t, err, "Unable to set up simulated backend")
+	kvStore := testDB.SetupDB(t)
+	depositCache, err := depositsnapshot.New()
+	require.NoError(t, err)
+	server, endpoint, err := mockExecution.SetupRPCServer()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		server.Stop()
+	})
+
+	web3Service, err := NewService(t.Context(),
+		WithHttpEndpoint(endpoint),
+		WithDepositContractAddress(testAcc.ContractAddr),
+		WithDatabase(kvStore),
+		WithDepositCache(depositCache),
+	)
+	require.NoError(t, err, "unable to setup web3 ETH1.0 chain service")
+	web3Service = setDefaultMocks(web3Service)
+	web3Service.depositContractCaller, err = contracts.NewDepositContractCaller(testAcc.ContractAddr, testAcc.Backend.Client())
+	require.NoError(t, err)
+	web3Service.rpcClient = &mockExecution.RPCClient{Backend: testAcc.Backend}
+	web3Service.httpLogger = testAcc.Backend.Client()
+	web3Service.latestEth1Data.LastRequestedBlock = 0
+	block, err := testAcc.Backend.Client().BlockByNumber(t.Context(), nil)
+	require.NoError(t, err)
+	web3Service.latestEth1Data.BlockHeight = block.NumberU64()
+	web3Service.latestEth1Data.BlockTime = block.Time()
+	bConfig := params.MinimalSpecConfig().Copy()
+	bConfig.MinGenesisTime = 0
+	bConfig.SecondsPerETH1Block = 1
+	params.OverrideBeaconConfig(bConfig)
+	nConfig := params.BeaconNetworkConfig()
+	nConfig.ContractDeploymentBlock = 0
+	params.OverrideBeaconNetworkConfig(nConfig)
+
+	testAcc.Backend.Commit()
+
+	totalNumOfDeposits := 94
+
+	deposits, _, err := util.DeterministicDepositsAndKeys(uint64(totalNumOfDeposits))
+	require.NoError(t, err)
+	_, depositRoots, err := util.DeterministicDepositTrie(len(deposits))
+	require.NoError(t, err)
+	depositOffset := 5
+
+	for i := range totalNumOfDeposits {
 		data := deposits[i].Data
 		testAcc.TxOpts.Value = mock.Amount32Eth()
 		testAcc.TxOpts.GasLimit = 1000000
@@ -444,180 +344,16 @@ func TestProcessETH2GenesisLog_CorrectNumOfDeposits(t *testing.T) {
 	for i := uint64(0); i < params.BeaconConfig().Eth1FollowDistance; i++ {
 		testAcc.Backend.Commit()
 	}
-	web3Service.latestEth1Data.BlockHeight = testAcc.Backend.Blockchain().CurrentBlock().NumberU64()
-	web3Service.latestEth1Data.BlockTime = testAcc.Backend.Blockchain().CurrentBlock().Time()
+	b, err := testAcc.Backend.Client().BlockByNumber(t.Context(), nil)
+	require.NoError(t, err)
+	web3Service.latestEth1Data.BlockHeight = b.NumberU64()
+	web3Service.latestEth1Data.BlockTime = b.Time()
 
-	// Set up our subscriber now to listen for the chain started event.
-	stateChannel := make(chan *feed.Event, 1)
-	stateSub := web3Service.cfg.stateNotifier.StateFeed().Subscribe(stateChannel)
-	defer stateSub.Unsubscribe()
-
-	err = web3Service.processPastLogs(context.Background())
+	web3Service.depositRequestsStarted = true
+	web3Service.initPOWService()
 	require.NoError(t, err)
 
-	cachedDeposits := web3Service.chainStartData.ChainstartDeposits
-	requiredDepsForChainstart := depositsReqForChainStart + depositOffset
-	require.Equal(t, requiredDepsForChainstart, len(cachedDeposits), "Did not cache the chain start deposits correctly")
-
-	// Receive the chain started event.
-	for started := false; !started; {
-		event := <-stateChannel
-		if event.Type == statefeed.ChainStarted {
-			started = true
-		}
-	}
-
-	require.LogsDoNotContain(t, hook, "Unable to unpack ChainStart log data")
-	require.LogsDoNotContain(t, hook, "Receipt root from log doesn't match the root saved in memory")
-	require.LogsDoNotContain(t, hook, "Invalid timestamp from log")
-	require.LogsContain(t, hook, "Minimum number of validators reached for beacon-chain to start")
+	require.Equal(t, int64(-1), web3Service.lastReceivedMerkleIndex, "Processed deposit logs even when requests are active")
 
 	hook.Reset()
-}
-
-func TestProcessETH2GenesisLog_LargePeriodOfNoLogs(t *testing.T) {
-	params.SetupTestConfigCleanup(t)
-	hook := logTest.NewGlobal()
-	testAcc, err := mock.Setup()
-	require.NoError(t, err, "Unable to set up simulated backend")
-	kvStore := testDB.SetupDB(t)
-	depositCache, err := depositcache.New()
-	require.NoError(t, err)
-	server, endpoint, err := mockExecution.SetupRPCServer()
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		server.Stop()
-	})
-
-	web3Service, err := NewService(context.Background(),
-		WithHttpEndpoint(endpoint),
-		WithDepositContractAddress(testAcc.ContractAddr),
-		WithDatabase(kvStore),
-		WithDepositCache(depositCache),
-	)
-	require.NoError(t, err, "unable to setup web3 ETH1.0 chain service")
-	web3Service = setDefaultMocks(web3Service)
-	web3Service.depositContractCaller, err = contracts.NewDepositContractCaller(testAcc.ContractAddr, testAcc.Backend)
-	require.NoError(t, err)
-	web3Service.rpcClient = &mockExecution.RPCClient{Backend: testAcc.Backend}
-	web3Service.httpLogger = testAcc.Backend
-	web3Service.eth1DataFetcher = &goodFetcher{backend: testAcc.Backend}
-	web3Service.latestEth1Data.LastRequestedBlock = 0
-	web3Service.latestEth1Data.BlockHeight = testAcc.Backend.Blockchain().CurrentBlock().NumberU64()
-	web3Service.latestEth1Data.BlockTime = testAcc.Backend.Blockchain().CurrentBlock().Time()
-	bConfig := params.MinimalSpecConfig().Copy()
-	bConfig.SecondsPerETH1Block = 10
-	params.OverrideBeaconConfig(bConfig)
-	nConfig := params.BeaconNetworkConfig()
-	nConfig.ContractDeploymentBlock = 0
-	params.OverrideBeaconNetworkConfig(nConfig)
-
-	testAcc.Backend.Commit()
-
-	totalNumOfDeposits := depositsReqForChainStart + 30
-
-	deposits, _, err := util.DeterministicDepositsAndKeys(uint64(totalNumOfDeposits))
-	require.NoError(t, err)
-	_, depositRoots, err := util.DeterministicDepositTrie(len(deposits))
-	require.NoError(t, err)
-	depositOffset := 5
-
-	// 64 Validators are used as size required for beacon-chain to start. This number
-	// is defined in the deposit contract as the number required for the testnet. The actual number
-	// is 2**14
-	for i := 0; i < totalNumOfDeposits; i++ {
-		data := deposits[i].Data
-		testAcc.TxOpts.Value = mock.Amount32Eth()
-		testAcc.TxOpts.GasLimit = 1000000
-		_, err = testAcc.Contract.Deposit(testAcc.TxOpts, data.PublicKey, data.WithdrawalCredentials, data.Signature, depositRoots[i])
-		require.NoError(t, err, "Could not deposit to deposit contract")
-		// pack 8 deposits into a block with an offset of
-		// 5
-		if (i+1)%8 == depositOffset {
-			testAcc.Backend.Commit()
-		}
-	}
-	// Forward the chain to 'mine' blocks without logs
-	for i := uint64(0); i < 1500; i++ {
-		testAcc.Backend.Commit()
-	}
-	wantedGenesisTime := testAcc.Backend.Blockchain().CurrentBlock().Time()
-
-	// Forward the chain to account for the follow distance
-	for i := uint64(0); i < params.BeaconConfig().Eth1FollowDistance; i++ {
-		testAcc.Backend.Commit()
-	}
-	web3Service.latestEth1Data.BlockHeight = testAcc.Backend.Blockchain().CurrentBlock().NumberU64()
-	web3Service.latestEth1Data.BlockTime = testAcc.Backend.Blockchain().CurrentBlock().Time()
-
-	// Set the genesis time 500 blocks ahead of the last
-	// deposit log.
-	bConfig = params.MinimalSpecConfig().Copy()
-	bConfig.MinGenesisTime = wantedGenesisTime - 10
-	params.OverrideBeaconConfig(bConfig)
-
-	// Set up our subscriber now to listen for the chain started event.
-	stateChannel := make(chan *feed.Event, 1)
-	stateSub := web3Service.cfg.stateNotifier.StateFeed().Subscribe(stateChannel)
-	defer stateSub.Unsubscribe()
-
-	err = web3Service.processPastLogs(context.Background())
-	require.NoError(t, err)
-
-	cachedDeposits := web3Service.chainStartData.ChainstartDeposits
-	require.Equal(t, totalNumOfDeposits, len(cachedDeposits), "Did not cache the chain start deposits correctly")
-
-	// Receive the chain started event.
-	for started := false; !started; {
-		event := <-stateChannel
-		if event.Type == statefeed.ChainStarted {
-			started = true
-		}
-	}
-
-	require.LogsDoNotContain(t, hook, "Unable to unpack ChainStart log data")
-	require.LogsDoNotContain(t, hook, "Receipt root from log doesn't match the root saved in memory")
-	require.LogsDoNotContain(t, hook, "Invalid timestamp from log")
-	require.LogsContain(t, hook, "Minimum number of validators reached for beacon-chain to start")
-
-	hook.Reset()
-}
-
-func TestCheckForChainstart_NoValidator(t *testing.T) {
-	hook := logTest.NewGlobal()
-	testAcc, err := mock.Setup()
-	require.NoError(t, err, "Unable to set up simulated backend")
-	beaconDB := testDB.SetupDB(t)
-	s := newPowchainService(t, testAcc, beaconDB)
-	s.processChainStartIfReady(context.Background(), [32]byte{}, nil, 0)
-	require.LogsDoNotContain(t, hook, "Could not determine active validator count from pre genesis state")
-}
-
-func newPowchainService(t *testing.T, eth1Backend *mock.TestAccount, beaconDB db.Database) *Service {
-	depositCache, err := depositcache.New()
-	require.NoError(t, err)
-	server, endpoint, err := mockExecution.SetupRPCServer()
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		server.Stop()
-	})
-	web3Service, err := NewService(context.Background(),
-		WithHttpEndpoint(endpoint),
-		WithDepositContractAddress(eth1Backend.ContractAddr),
-		WithDatabase(beaconDB),
-		WithDepositCache(depositCache),
-	)
-	require.NoError(t, err, "unable to setup web3 ETH1.0 chain service")
-	web3Service = setDefaultMocks(web3Service)
-	web3Service.depositContractCaller, err = contracts.NewDepositContractCaller(eth1Backend.ContractAddr, eth1Backend.Backend)
-	require.NoError(t, err)
-
-	web3Service.rpcClient = &mockExecution.RPCClient{Backend: eth1Backend.Backend}
-	web3Service.eth1DataFetcher = &goodFetcher{backend: eth1Backend.Backend}
-	web3Service.httpLogger = &goodLogger{backend: eth1Backend.Backend}
-	params.SetupTestConfigCleanup(t)
-	bConfig := params.MinimalSpecConfig().Copy()
-	bConfig.MinGenesisTime = 0
-	params.OverrideBeaconConfig(bConfig)
-	return web3Service
 }

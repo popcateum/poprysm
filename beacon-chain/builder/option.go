@@ -1,10 +1,9 @@
 package builder
 
 import (
-	"github.com/prysmaticlabs/prysm/v3/api/client/builder"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/blockchain"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/db"
-	"github.com/prysmaticlabs/prysm/v3/cmd/beacon-chain/flags"
+	"github.com/OffchainLabs/prysm/v7/api/client/builder"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/blockchain"
+	"github.com/OffchainLabs/prysm/v7/cmd/beacon-chain/flags"
 	"github.com/urfave/cli/v2"
 )
 
@@ -13,16 +12,25 @@ type Option func(s *Service) error
 // FlagOptions for builder service flag configurations.
 func FlagOptions(c *cli.Context) ([]Option, error) {
 	endpoint := c.String(flags.MevRelayEndpoint.Name)
+	sszDisabled := c.Bool(flags.DisableBuilderSSZ.Name)
+	var clientOpts []builder.ClientOpt
+	if !sszDisabled {
+		clientOpts = append(clientOpts, builder.WithSSZ())
+	}
 	var client *builder.Client
 	if endpoint != "" {
+		if !sszDisabled {
+			log.Info("Using Builder APIs with SSZ enabled")
+		}
 		var err error
-		client, err = builder.NewClient(endpoint)
+		client, err = builder.NewClient(endpoint, clientOpts...)
 		if err != nil {
 			return nil, err
 		}
 	}
 	opts := []Option{
 		WithBuilderClient(client),
+		WithBuilderClientOpts(clientOpts...),
 	}
 	return opts, nil
 }
@@ -35,18 +43,18 @@ func WithBuilderClient(client builder.BuilderClient) Option {
 	}
 }
 
-// WithHeadFetcher gets the head info from chain service.
-func WithHeadFetcher(svc blockchain.HeadFetcher) Option {
+// Recorded so lazily dialed per-URL Gloas builder clients match the flag client's configuration.
+func WithBuilderClientOpts(opts ...builder.ClientOpt) Option {
 	return func(s *Service) error {
-		s.cfg.headFetcher = svc
+		s.clientOpts = opts
 		return nil
 	}
 }
 
-// WithDatabase for head access.
-func WithDatabase(beaconDB db.HeadAccessDatabase) Option {
+// WithHeadFetcher gets the head info from chain service.
+func WithHeadFetcher(svc blockchain.HeadFetcher) Option {
 	return func(s *Service) error {
-		s.cfg.beaconDB = beaconDB
+		s.cfg.headFetcher = svc
 		return nil
 	}
 }

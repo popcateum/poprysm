@@ -5,131 +5,80 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/transition"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/db/filters"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/blocks"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/interfaces"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/monitoring/tracing/trace"
+	"github.com/OffchainLabs/prysm/v7/runtime/version"
 	"github.com/pkg/errors"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/altair"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/execution"
-	prysmtime "github.com/prysmaticlabs/prysm/v3/beacon-chain/core/time"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/transition"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/db/filters"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/state"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/blocks"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/interfaces"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/monitoring/tracing"
-	"github.com/prysmaticlabs/prysm/v3/runtime/version"
 	"github.com/sirupsen/logrus"
-	"go.opencensus.io/trace"
 )
 
 // ReplayBlocks replays the input blocks on the input state until the target slot is reached.
-//
-// WARNING Blocks passed to the function must be in decreasing slots order.
-func (_ *State) replayBlocks(
+func (s *State) replayBlocks(
 	ctx context.Context,
 	state state.BeaconState,
-	signed []interfaces.SignedBeaconBlock,
-	targetSlot types.Slot,
+	signed []interfaces.ReadOnlySignedBeaconBlock,
+	targetSlot primitives.Slot,
 ) (state.BeaconState, error) {
 	ctx, span := trace.StartSpan(ctx, "stateGen.replayBlocks")
 	defer span.End()
 	var err error
 
 	start := time.Now()
-	log.WithFields(logrus.Fields{
+	rLog := log.WithFields(logrus.Fields{
 		"startSlot": state.Slot(),
 		"endSlot":   targetSlot,
 		"diff":      targetSlot - state.Slot(),
-	}).Debug("Replaying state")
-	// The input block list is sorted in decreasing slots order.
-	if len(signed) > 0 {
-		for i := len(signed) - 1; i >= 0; i-- {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if state.Slot() >= targetSlot {
-				break
-			}
-			// A node shouldn't process the block if the block slot is lower than the state slot.
-			if state.Slot() >= signed[i].Block().Slot() {
-				continue
-			}
-			state, err = executeStateTransitionStateGen(ctx, state, signed[i])
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
+	})
+	rLog.Debug("Replaying state")
 
-	// If there are skip slots at the end.
-	if targetSlot > state.Slot() {
-		state, err = ReplayProcessSlots(ctx, state, targetSlot)
+	for _, blk := range signed {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		stateSlot := state.Slot()
+		if stateSlot >= targetSlot {
+			break
+		}
+		slot := blk.Block().Slot()
+		if stateSlot >= slot {
+			continue
+		}
+
+		state, err = executeStateTransitionStateGen(ctx, state, blk)
 		if err != nil {
-			return nil, err
+			return nil, errors.Wrapf(err, "could not execute state transition for block at slot %d", slot)
 		}
 	}
 
 	duration := time.Since(start)
-	log.WithFields(logrus.Fields{
+	rLog.WithFields(logrus.Fields{
 		"duration": duration,
 	}).Debug("Replayed state")
+
+	replayBlocksSummary.Observe(float64(duration.Milliseconds()))
 
 	return state, nil
 }
 
 // loadBlocks loads the blocks between start slot and end slot by recursively fetching from end block root.
 // The Blocks are returned in slot-descending order.
-func (s *State) loadBlocks(ctx context.Context, startSlot, endSlot types.Slot, endBlockRoot [32]byte) ([]interfaces.SignedBeaconBlock, error) {
+func (s *State) loadBlocks(ctx context.Context, startSlot, endSlot primitives.Slot, endBlockRoot [32]byte) ([]interfaces.ReadOnlySignedBeaconBlock, error) {
 	// Nothing to load for invalid range.
-	if endSlot < startSlot {
-		return nil, fmt.Errorf("start slot %d >= end slot %d", startSlot, endSlot)
+	if startSlot > endSlot {
+		return nil, fmt.Errorf("start slot %d > end slot %d", startSlot, endSlot)
 	}
-	filter := filters.NewFilter().SetStartSlot(startSlot).SetEndSlot(endSlot)
-	blocks, blockRoots, err := s.beaconDB.Blocks(ctx, filter)
+	query := filters.AncestryQuery{Earliest: startSlot, Descendent: filters.SlotRoot{Slot: endSlot, Root: endBlockRoot}}
+	filter := filters.NewFilter().SetAncestryQuery(query)
+	blocks, _, err := s.beaconDB.Blocks(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
-	// The retrieved blocks and block roots have to be in the same length given same filter.
-	if len(blocks) != len(blockRoots) {
-		return nil, errors.New("length of blocks and roots don't match")
-	}
-	// Return early if there's no block given the input.
-	length := len(blocks)
-	if length == 0 {
-		return nil, nil
-	}
-
-	// The last retrieved block root has to match input end block root.
-	// Covers the edge case if there's multiple blocks on the same end slot,
-	// the end root may not be the last index in `blockRoots`.
-	for length >= 3 && blocks[length-1].Block().Slot() == blocks[length-2].Block().Slot() && blockRoots[length-1] != endBlockRoot {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		length--
-		if blockRoots[length-2] == endBlockRoot {
-			length--
-			break
-		}
-	}
-
-	if blockRoots[length-1] != endBlockRoot {
-		return nil, errors.New("end block roots don't match")
-	}
-
-	filteredBlocks := []interfaces.SignedBeaconBlock{blocks[length-1]}
-	// Starting from second to last index because the last block is already in the filtered block list.
-	for i := length - 2; i >= 0; i-- {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		b := filteredBlocks[len(filteredBlocks)-1]
-		if b.Block().ParentRoot() != blockRoots[i] {
-			continue
-		}
-		filteredBlocks = append(filteredBlocks, blocks[i])
-	}
-
-	return filteredBlocks, nil
+	return blocks, nil
 }
 
 // executeStateTransitionStateGen applies state transition on input historical state and block for state gen usages.
@@ -139,8 +88,8 @@ func (s *State) loadBlocks(ctx context.Context, startSlot, endSlot types.Slot, e
 // WARNING: This method should not be used on an unverified new block.
 func executeStateTransitionStateGen(
 	ctx context.Context,
-	state state.BeaconState,
-	signed interfaces.SignedBeaconBlock,
+	st state.BeaconState,
+	signed interfaces.ReadOnlySignedBeaconBlock,
 ) (state.BeaconState, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -154,7 +103,7 @@ func executeStateTransitionStateGen(
 
 	// Execute per slots transition.
 	// Given this is for state gen, a node uses the version of process slots without skip slots cache.
-	state, err = ReplayProcessSlots(ctx, state, signed.Block().Slot())
+	st, err = ReplayProcessSlots(ctx, st, signed.Block().Slot())
 	if err != nil {
 		return nil, errors.Wrap(err, "could not process slot")
 	}
@@ -162,24 +111,43 @@ func executeStateTransitionStateGen(
 	// Execute per block transition.
 	// Given this is for state gen, a node only cares about the post state without proposer
 	// and randao signature verifications.
-	state, err = transition.ProcessBlockForStateRoot(ctx, state, signed)
-	if err != nil {
-		return nil, errors.Wrap(err, "could not process block")
+	st, err = transition.ProcessBlockForStateRoot(ctx, st, signed)
+	if err == nil {
+		return st, nil
 	}
-	return state, nil
+	fields := logrus.Fields{
+		"blockSlot":    signed.Block().Slot(),
+		"parentRoot":   fmt.Sprintf("%#x", signed.Block().ParentRoot()),
+		"blockVersion": signed.Block().Version(),
+	}
+	if st != nil && !st.IsNil() {
+		fields["stateSlot"] = st.Slot()
+		if st.Version() >= version.Gloas {
+			latestHash, hashErr := st.LatestBlockHash()
+			if hashErr == nil {
+				fields["stateLatestBlockHash"] = fmt.Sprintf("%#x", latestHash)
+			}
+		}
+	}
+	if signed.Block().Version() >= version.Gloas {
+		if bid, bidErr := signed.Block().Body().ExecutionPayloadBid(); bidErr == nil {
+			fields["bidParentBlockHash"] = fmt.Sprintf("%#x", bid.ParentBlockHash())
+		}
+	}
+	log.WithError(err).WithFields(fields).Debug("Failed to process block during stategen replay")
+	return nil, errors.Wrap(err, "could not process block")
 }
 
 // ReplayProcessSlots to process old slots for state gen usages.
 // There's no skip slot cache involved given state gen only works with already stored block and state in DB.
 //
 // WARNING: This method should not be used for future slot.
-func ReplayProcessSlots(ctx context.Context, state state.BeaconState, slot types.Slot) (state.BeaconState, error) {
+func ReplayProcessSlots(ctx context.Context, state state.BeaconState, slot primitives.Slot) (state.BeaconState, error) {
 	ctx, span := trace.StartSpan(ctx, "stategen.ReplayProcessSlots")
 	defer span.End()
 	if state == nil || state.IsNil() {
 		return nil, errUnknownState
 	}
-
 	if state.Slot() > slot {
 		err := fmt.Errorf("expected state.slot %d <= slot %d", state.Slot(), slot)
 		return nil, err
@@ -189,71 +157,5 @@ func ReplayProcessSlots(ctx context.Context, state state.BeaconState, slot types
 		return state, nil
 	}
 
-	var err error
-	for state.Slot() < slot {
-		state, err = transition.ProcessSlot(ctx, state)
-		if err != nil {
-			return nil, errors.Wrap(err, "could not process slot")
-		}
-		if prysmtime.CanProcessEpoch(state) {
-			switch state.Version() {
-			case version.Phase0:
-				state, err = transition.ProcessEpochPrecompute(ctx, state)
-				if err != nil {
-					tracing.AnnotateError(span, err)
-					return nil, errors.Wrap(err, "could not process epoch with optimizations")
-				}
-			case version.Altair, version.Bellatrix:
-				state, err = altair.ProcessEpoch(ctx, state)
-				if err != nil {
-					tracing.AnnotateError(span, err)
-					return nil, errors.Wrap(err, "could not process epoch")
-				}
-			default:
-				return nil, fmt.Errorf("unsupported beacon state version: %s", version.String(state.Version()))
-			}
-		}
-		if err := state.SetSlot(state.Slot() + 1); err != nil {
-			tracing.AnnotateError(span, err)
-			return nil, errors.Wrap(err, "failed to increment state slot")
-		}
-
-		if prysmtime.CanUpgradeToAltair(state.Slot()) {
-			state, err = altair.UpgradeToAltair(ctx, state)
-			if err != nil {
-				tracing.AnnotateError(span, err)
-				return nil, err
-			}
-		}
-
-		if prysmtime.CanUpgradeToBellatrix(state.Slot()) {
-			state, err = execution.UpgradeToBellatrix(state)
-			if err != nil {
-				tracing.AnnotateError(span, err)
-				return nil, err
-			}
-		}
-	}
-
-	return state, nil
-}
-
-// Given the start slot and the end slot, this returns the finalized beacon blocks in between.
-// Since hot states don't have finalized blocks, this should ONLY be used for replaying cold state.
-func (s *State) loadFinalizedBlocks(ctx context.Context, startSlot, endSlot types.Slot) ([]interfaces.SignedBeaconBlock, error) {
-	f := filters.NewFilter().SetStartSlot(startSlot).SetEndSlot(endSlot)
-	bs, bRoots, err := s.beaconDB.Blocks(ctx, f)
-	if err != nil {
-		return nil, err
-	}
-	if len(bs) != len(bRoots) {
-		return nil, errors.New("length of blocks and roots don't match")
-	}
-	fbs := make([]interfaces.SignedBeaconBlock, 0, len(bs))
-	for i := len(bs) - 1; i >= 0; i-- {
-		if s.beaconDB.IsFinalizedBlock(ctx, bRoots[i]) {
-			fbs = append(fbs, bs[i])
-		}
-	}
-	return fbs, nil
+	return transition.ProcessSlotsCore(ctx, span, state, slot, nil)
 }

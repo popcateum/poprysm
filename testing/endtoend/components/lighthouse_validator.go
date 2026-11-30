@@ -11,33 +11,34 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/bazelbuild/rules_go/go/tools/bazel"
+	"github.com/OffchainLabs/prysm/v7/build/bazel"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/io/file"
+	"github.com/OffchainLabs/prysm/v7/runtime/interop"
+	"github.com/OffchainLabs/prysm/v7/testing/endtoend/helpers"
+	e2e "github.com/OffchainLabs/prysm/v7/testing/endtoend/params"
+	"github.com/OffchainLabs/prysm/v7/testing/endtoend/types"
+	"github.com/OffchainLabs/prysm/v7/validator/keymanager"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/io/file"
-	"github.com/prysmaticlabs/prysm/v3/runtime/interop"
-	"github.com/prysmaticlabs/prysm/v3/testing/endtoend/helpers"
-	e2e "github.com/prysmaticlabs/prysm/v3/testing/endtoend/params"
-	e2etypes "github.com/prysmaticlabs/prysm/v3/testing/endtoend/types"
-	"github.com/prysmaticlabs/prysm/v3/validator/keymanager"
 	keystorev4 "github.com/wealdtech/go-eth2-wallet-encryptor-keystorev4"
+	"golang.org/x/sync/errgroup"
 )
 
-var _ e2etypes.ComponentRunner = (*LighthouseValidatorNode)(nil)
-var _ e2etypes.ComponentRunner = (*LighthouseValidatorNodeSet)(nil)
-var _ e2etypes.MultipleComponentRunners = (*LighthouseValidatorNodeSet)(nil)
+var _ types.ComponentRunner = (*LighthouseValidatorNode)(nil)
+var _ types.ComponentRunner = (*LighthouseValidatorNodeSet)(nil)
+var _ types.MultipleComponentRunners = (*LighthouseValidatorNodeSet)(nil)
 
 // LighthouseValidatorNodeSet represents set of lighthouse validator nodes.
 type LighthouseValidatorNodeSet struct {
-	e2etypes.ComponentRunner
-	config  *e2etypes.E2EConfig
+	types.ComponentRunner
+	config  *types.E2EConfig
 	started chan struct{}
-	nodes   []e2etypes.ComponentRunner
+	nodes   []types.ComponentRunner
 }
 
 // NewLighthouseValidatorNodeSet creates and returns a set of lighthouse validator nodes.
-func NewLighthouseValidatorNodeSet(config *e2etypes.E2EConfig) *LighthouseValidatorNodeSet {
+func NewLighthouseValidatorNodeSet(config *types.E2EConfig) *LighthouseValidatorNodeSet {
 	return &LighthouseValidatorNodeSet{
 		config:  config,
 		started: make(chan struct{}, 1),
@@ -57,8 +58,8 @@ func (s *LighthouseValidatorNodeSet) Start(ctx context.Context) error {
 	validatorsPerNode := validatorNum / beaconNodeNum
 
 	// Create validator nodes.
-	nodes := make([]e2etypes.ComponentRunner, lighthouseBeaconNum)
-	for i := 0; i < lighthouseBeaconNum; i++ {
+	nodes := make([]types.ComponentRunner, lighthouseBeaconNum)
+	for i := range lighthouseBeaconNum {
 		offsetIdx := i + prysmBeaconNum
 		nodes[i] = NewLighthouseValidatorNode(s.config, validatorsPerNode, i, validatorsPerNode*offsetIdx)
 	}
@@ -132,7 +133,7 @@ func (s *LighthouseValidatorNodeSet) StopAtIndex(i int) error {
 }
 
 // ComponentAtIndex returns the component at the provided index.
-func (s *LighthouseValidatorNodeSet) ComponentAtIndex(i int) (e2etypes.ComponentRunner, error) {
+func (s *LighthouseValidatorNodeSet) ComponentAtIndex(i int) (types.ComponentRunner, error) {
 	if i >= len(s.nodes) {
 		return nil, errors.Errorf("provided index exceeds slice size: %d >= %d", i, len(s.nodes))
 	}
@@ -141,8 +142,8 @@ func (s *LighthouseValidatorNodeSet) ComponentAtIndex(i int) (e2etypes.Component
 
 // LighthouseValidatorNode represents a lighthouse validator node.
 type LighthouseValidatorNode struct {
-	e2etypes.ComponentRunner
-	config       *e2etypes.E2EConfig
+	types.ComponentRunner
+	config       *types.E2EConfig
 	started      chan struct{}
 	validatorNum int
 	index        int
@@ -151,7 +152,7 @@ type LighthouseValidatorNode struct {
 }
 
 // NewLighthouseValidatorNode creates and returns a lighthouse validator node.
-func NewLighthouseValidatorNode(config *e2etypes.E2EConfig, validatorNum, index, offset int) *LighthouseValidatorNode {
+func NewLighthouseValidatorNode(config *types.E2EConfig, validatorNum, index, offset int) *LighthouseValidatorNode {
 	return &LighthouseValidatorNode{
 		config:       config,
 		validatorNum: validatorNum,
@@ -170,11 +171,6 @@ func (v *LighthouseValidatorNode) Start(ctx context.Context) error {
 	}
 
 	_, _, index, _ := v.config, v.validatorNum, v.index, v.offset
-	beaconRPCPort := e2e.TestParams.Ports.PrysmBeaconNodeRPCPort + index
-	if beaconRPCPort >= e2e.TestParams.Ports.PrysmBeaconNodeRPCPort+e2e.TestParams.BeaconNodeCount {
-		// Point any extra validator clients to a node we know is running.
-		beaconRPCPort = e2e.TestParams.Ports.PrysmBeaconNodeRPCPort
-	}
 	kPath := e2e.TestParams.TestPath + fmt.Sprintf("/lighthouse-validator-%d", index)
 	testNetDir := e2e.TestParams.TestPath + fmt.Sprintf("/lighthouse-testnet-%d", index)
 	httpPort := e2e.TestParams.Ports.LighthouseBeaconNodeHTTPPort
@@ -182,7 +178,7 @@ func (v *LighthouseValidatorNode) Start(ctx context.Context) error {
 	// beacon node, we split half the validators to run with
 	// lighthouse and the other half with prysm.
 	if v.config.UseValidatorCrossClient && index%2 == 0 {
-		httpPort = e2e.TestParams.Ports.PrysmBeaconNodeGatewayPort
+		httpPort = e2e.TestParams.Ports.PrysmBeaconNodeHTTPPort
 	}
 	args := []string{
 		"validator_client",
@@ -191,29 +187,26 @@ func (v *LighthouseValidatorNode) Start(ctx context.Context) error {
 		fmt.Sprintf("--datadir=%s", kPath),
 		fmt.Sprintf("--testnet-dir=%s", testNetDir),
 		fmt.Sprintf("--beacon-nodes=http://localhost:%d", httpPort+index),
+		"--suggested-fee-recipient=0x878705ba3f8bc32fcf7f4caa1a35e72af65cf766",
+	}
+
+	if v.config.UseBuilder {
+		args = append(args, "--builder-proposals")
 	}
 
 	cmd := exec.CommandContext(ctx, binaryPath, args...) // #nosec G204 -- Safe
 
-	// Write stdout and stderr to log files.
-	stdout, err := os.Create(path.Join(e2e.TestParams.LogPath, fmt.Sprintf("lighthouse_validator_%d_stdout.log", index)))
-	if err != nil {
-		return err
-	}
-	stderr, err := os.Create(path.Join(e2e.TestParams.LogPath, fmt.Sprintf("lighthouse_validator_%d_stderr.log", index)))
+	logFile, err := os.Create(path.Join(e2e.TestParams.LogPath, fmt.Sprintf("lighthouse_validator_%d.log", index)))
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if err := stdout.Close(); err != nil {
-			log.WithError(err).Error("Failed to close stdout file")
-		}
-		if err := stderr.Close(); err != nil {
-			log.WithError(err).Error("Failed to close stderr file")
+		if err := logFile.Close(); err != nil {
+			log.WithError(err).Error("Failed to close lighthouse validator log file")
 		}
 	}()
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
 
 	log.Infof("Starting lighthouse validator client %d with flags: %s %s", index, binaryPath, strings.Join(args, " "))
 	if err = cmd.Start(); err != nil {
@@ -244,8 +237,14 @@ func (v *LighthouseValidatorNode) Resume() error {
 
 // Stop stops the component and its underlying process.
 func (v *LighthouseValidatorNode) Stop() error {
-	return v.cmd.Process.Kill()
+	return helpers.GracefulStop(v.cmd.Process)
 }
+
+func (v *LighthouseValidatorNode) UnderlyingProcess() *os.Process {
+	return v.cmd.Process
+}
+
+var _ types.ComponentRunner = &KeystoreGenerator{}
 
 type KeystoreGenerator struct {
 	started chan struct{}
@@ -265,7 +264,7 @@ func (k *KeystoreGenerator) Start(_ context.Context) error {
 	}
 	validatorsPerNode := validatorNum / beaconNodeNum
 
-	for i := 0; i < lighthouseBeaconNum; i++ {
+	for i := range lighthouseBeaconNum {
 		offsetIdx := i + prysmBeaconNum
 		_, err := setupKeystores(i, validatorsPerNode*offsetIdx, validatorsPerNode)
 		if err != nil {
@@ -320,44 +319,50 @@ func setupKeystores(valClientIdx, startIdx, numOfKeys int) (string, error) {
 	encryptor := keystorev4.New()
 	// Use lighthouse's default password for their insecure keystores.
 	password := "222222222222222222222222222222222222222222222222222"
-	for i, pk := range pubKeys {
-		pubKeyBytes := pk.Marshal()
-		cryptoFields, err := encryptor.Encrypt(privKeys[i].Marshal(), password)
-		if err != nil {
-			return "", errors.Wrapf(
-				err,
-				"could not encrypt secret key for public key %#x",
-				pubKeyBytes,
-			)
-		}
-		id, err := uuid.NewRandom()
-		if err != nil {
-			return "", err
-		}
-		kStore := &keymanager.Keystore{
-			Crypto:  cryptoFields,
-			ID:      id.String(),
-			Pubkey:  fmt.Sprintf("%x", pubKeyBytes),
-			Version: encryptor.Version(),
-			Name:    encryptor.Name(),
-		}
+	g, _ := errgroup.WithContext(context.Background())
+	for i, pkey := range pubKeys {
+		pubKeyBytes := pkey.Marshal()
+		marshalledPriv := privKeys[i].Marshal()
+		g.Go(func() error {
+			cryptoFields, err := encryptor.Encrypt(marshalledPriv, password)
+			if err != nil {
+				return errors.Wrapf(
+					err,
+					"could not encrypt secret key for public key %#x",
+					pubKeyBytes,
+				)
+			}
+			id, err := uuid.NewRandom()
+			if err != nil {
+				return err
+			}
+			kStore := &keymanager.Keystore{
+				Crypto:  cryptoFields,
+				ID:      id.String(),
+				Pubkey:  fmt.Sprintf("%x", pubKeyBytes),
+				Version: encryptor.Version(),
+				Name:    encryptor.Name(),
+			}
 
-		fPath := filepath.Join(secretsPath, "0x"+kStore.Pubkey)
-		if err := file.WriteFile(fPath, []byte(password)); err != nil {
-			return "", err
-		}
-		keystorePath := filepath.Join(validatorKeystorePath, "0x"+kStore.Pubkey)
-		if err := file.MkdirAll(keystorePath); err != nil {
-			return "", err
-		}
-		fPath = filepath.Join(keystorePath, "voting-keystore.json")
-		encodedFile, err := json.MarshalIndent(kStore, "", "\t")
-		if err != nil {
-			return "", errors.Wrap(err, "could not marshal keystore to JSON file")
-		}
-		if err := file.WriteFile(fPath, encodedFile); err != nil {
-			return "", err
-		}
+			fPath := filepath.Join(secretsPath, "0x"+kStore.Pubkey)
+			if err := file.WriteFile(fPath, []byte(password)); err != nil {
+				return err
+			}
+			keystorePath := filepath.Join(validatorKeystorePath, "0x"+kStore.Pubkey)
+			if err := file.MkdirAll(keystorePath); err != nil {
+				return err
+			}
+			fPath = filepath.Join(keystorePath, "voting-keystore.json")
+			encodedFile, err := json.MarshalIndent(kStore, "", "\t")
+			if err != nil {
+				return errors.Wrap(err, "could not marshal keystore to JSON file")
+			}
+			return file.WriteFile(fPath, encodedFile)
+		})
 	}
-	return testNetDir, nil
+	return testNetDir, g.Wait()
+}
+
+func (k *KeystoreGenerator) UnderlyingProcess() *os.Process {
+	return nil // No subprocess for this component.
 }

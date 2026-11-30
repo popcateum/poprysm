@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OffchainLabs/prysm/v7/testing/require"
 	"github.com/huin/goupnp"
 	igd "github.com/huin/goupnp/dcps/internetgateway2"
 	"github.com/huin/goupnp/soap"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
 )
 
 // Exercise the IGDv2 SOAP request/response path, including the router assigning
@@ -48,14 +48,18 @@ func TestIGDAssignedPorts(t *testing.T) {
 			result = "<NewExternalIPAddress>203.0.113.5</NewExternalIPAddress>"
 		case "AddPortMapping":
 			w.WriteHeader(http.StatusInternalServerError)
-			fmt.Fprint(w, start+`<s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>718</errorCode></UPnPError></detail></s:Fault>`+end)
+			if _, err := fmt.Fprint(w, start+`<s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>718</errorCode></UPnPError></detail></s:Fault>`+end); err != nil {
+				t.Error(err)
+			}
 			return
 		case "AddAnyPortMapping":
 			port := 51001
 			if a.Protocol == "UDP" {
 				if a.Lease != 0 {
 					w.WriteHeader(http.StatusInternalServerError)
-					fmt.Fprint(w, start+`<s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>725</errorCode></UPnPError></detail></s:Fault>`+end)
+					if _, err := fmt.Fprint(w, start+`<s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns="urn:schemas-upnp-org:control-1-0"><errorCode>725</errorCode></UPnPError></detail></s:Fault>`+end); err != nil {
+						t.Error(err)
+					}
 					return
 				}
 				port = 51002
@@ -75,7 +79,9 @@ func TestIGDAssignedPorts(t *testing.T) {
 		default:
 			t.Errorf("unexpected SOAP request %s", a.XMLName.Local)
 		}
-		fmt.Fprintf(w, "%s<u:%sResponse xmlns:u=%q>%s</u:%sResponse>%s", start, a.XMLName.Local, igd.URN_WANIPConnection_2, result, a.XMLName.Local, end)
+		if _, err := fmt.Fprintf(w, "%s<u:%sResponse xmlns:u=%q>%s</u:%sResponse>%s", start, a.XMLName.Local, igd.URN_WANIPConnection_2, result, a.XMLName.Local, end); err != nil {
+			t.Error(err)
+		}
 	}))
 	defer server.Close()
 	u, err := url.Parse(server.URL)
@@ -83,7 +89,7 @@ func TestIGDAssignedPorts(t *testing.T) {
 	g := &upnpGateway{&igd.WANIPConnection2{ServiceClient: goupnp.ServiceClient{SOAPClient: soap.NewSOAPClient(*u)}}, net.ParseIP("192.168.1.10")}
 	var granted mappedEndpoint
 	ctx := context.Background()
-	require.NoError(t, renewPortMappings(ctx, g, mappedEndpoint{g.inside, 32000, 32000}, &granted, 90*time.Second))
+	require.NoError(t, renewPortMappings(ctx, g, mappedEndpoint{ip: g.inside, tcp: 32000, udp: 32000}, &granted, 90*time.Second))
 	require.Equal(t, 51001, granted.tcp)
 	require.Equal(t, 51002, granted.udp)
 	require.Equal(t, "203.0.113.5", granted.ip.String())

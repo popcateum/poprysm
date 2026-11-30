@@ -1,48 +1,51 @@
 # Poprysm
 
-Poprysm runs the Popcateum consensus layer, branded **Popcorn**. Its two commands are `poprysm beacon` and `poprysm validator`. The fork starts from [Prysm v3.1.2](https://github.com/OffchainLabs/prysm/tree/v3.1.2) and supports the deposit-driven genesis and Bellatrix Merge with [Maine Coon gpop](https://github.com/popcateum/go-popcateum). Capella and later upgrades require a subsequent client release.
+Poprysm runs the Popcateum consensus layer, branded **Popcorn**. Its two commands are `poprysm beacon` and `poprysm validator`. This version is based on Prysm v7.3.2. It embeds the public state of the existing Popcateum beacon genesis and activates Capella, Deneb, Electra and Fulu on mainnet.
 
 ## Build
 
-Use a C compiler and Go 1.19.13 for this upstream dependency set. With a recent Go launcher on macOS:
+Use Go 1.26.10 and a C compiler. From the repository root, run
 
 ```sh
-CGO_ENABLED=1 CGO_CFLAGS='-O2 -g -gdwarf-4' GOTOOLCHAIN=go1.19.13 \
-  go build -trimpath -o ./bin/poprysm ./cmd/poprysm
-./bin/poprysm --version
+mkdir -p build/bin
+CGO_ENABLED=1 go build -trimpath -o ./build/bin/poprysm ./cmd/poprysm
+./build/bin/poprysm --version
 ```
 
-On Linux, use the same build command without `CGO_CFLAGS`. With Go 1.19.13 installed directly, `GOTOOLCHAIN` can be omitted. The executable contains both roles.
+The upstream Docker cross-build accepts `make dist poprysm` on its supported build host.
 
 ## Run on Popcateum mainnet
 
-Start a synced Maine Coon execution client with its authenticated Engine API on `127.0.0.1:9551`. Point the beacon process at that client's JWT file. The first node follows the deposits from Popstar to derive genesis.
+Upgrade the execution and consensus clients after the Merge has finalized and before epoch 1500. Retain a consistent backup of the beacon DB, validator wallet and slashing-protection DB before opening them with the new clients. Preserve the node's existing data directories and JWT. For an external-disk installation on macOS, run
 
 ```sh
-./bin/poprysm beacon --jwt-secret /path/to/gpop/jwtsecret
+./build/bin/poprysm beacon --datadir "/Volumes/disk_1/chain/Popcateum/beacon" \
+  --execution-endpoint http://127.0.0.1:9551 \
+  --jwt-secret "/Volumes/disk_1/chain/Popcateum/gpop/jwtsecret"
 ```
 
 On the machine that will sign, import the EIP-2335 validator keystores once. Start the validator in a second terminal, supplying the execution address for proposal fees.
 
 ```sh
-./bin/poprysm validator accounts import --keys-dir /path/to/validator_keys
-./bin/poprysm validator --suggested-fee-recipient "$FEE_RECIPIENT"
+./build/bin/poprysm validator accounts import --keys-dir /path/to/validator_keys
+./build/bin/poprysm validator --suggested-fee-recipient "$FEE_RECIPIENT"
 ```
 
-When moving an existing Popcateum validator, stop its old signer first. Use its existing wallet and slashing-protection database with `--wallet-dir` and `--datadir`, or migrate its slashing history before signing. The 6-second setting applies from mainnet genesis. A chain already started at 12 seconds needs its own coordinated transition.
+For an existing signer, point `--datadir` and `--wallet-dir` at the original directories. The REST provider defaults to `http://127.0.0.1:33500`. When moving a Popcateum validator, stop its old signer first. Use its existing wallet and slashing-protection database with `--wallet-dir` and `--datadir`, or migrate its slashing history before signing. The 6-second setting applies from mainnet genesis. A chain already started at 12 seconds needs its own coordinated transition.
 
 ### Defaults
 
 | Setting | Popcateum mainnet |
 | --- | --- |
 | Slot / epoch | 6 seconds / 32 slots (192 seconds) |
-| Genesis | 64 validators with 32 POP each, 86,400-second genesis delay |
+| Existing genesis | Unix time 1795942338, validators root `0x4ac30c0a8a8e768aa9c1d22ce6cc750dccc5dd7e36d6914c98a72e2b6a93c6d8` |
 | Genesis / Altair / Bellatrix | `0x909ca700` / `0x909ca701` at epoch 1 / `0x909ca702` at epoch 2 |
+| Capella / Deneb / Electra / Fulu | Epochs 1500 / 1510 / 1520 / 1530, fork versions `0x909ca703` through `0x909ca706` |
 | Reward factor | 6,400 |
 | Execution chain and network ID | 1213 |
 | Deposit contract / first block scanned | `0x909ca70000000000000000000000000000000001` / 8,905,000 |
 | Terminal total difficulty | 7,288,759,620,794,051 |
-| Discovery / peer connections | UDP 32000 / TCP 33000 |
+| Discovery / peer connections | UDP 32000 / TCP 33000 / QUIC UDP 33000 |
 | Peer target / inbound target | 100 total / 80 inbound |
 | Beacon REST / gRPC | 127.0.0.1:33500 / 127.0.0.1:34000 |
 | Beacon / validator metrics | 127.0.0.1:35050 / 127.0.0.1:35051 |

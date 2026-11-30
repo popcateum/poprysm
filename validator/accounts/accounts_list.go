@@ -5,31 +5,31 @@ import (
 	"fmt"
 	"math"
 
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/validator/accounts/wallet"
+	"github.com/OffchainLabs/prysm/v7/validator/client/iface"
+	"github.com/OffchainLabs/prysm/v7/validator/keymanager"
 	"github.com/pkg/errors"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/validator/accounts/wallet"
-	"github.com/prysmaticlabs/prysm/v3/validator/keymanager"
 )
 
 // List pretty-prints accounts in the wallet.
-func (acm *AccountsCLIManager) List(ctx context.Context) error {
+func (acm *CLIManager) List(ctx context.Context) error {
 	if acm.listValidatorIndices {
 		client, _, err := acm.prepareBeaconClients(ctx)
 		if err != nil {
 			return err
 		}
-		return listValidatorIndices(ctx, acm.keymanager, *client)
+		return listValidatorIndices(ctx, acm.keymanager, client)
 	}
 	return acm.keymanager.ListKeymanagerAccounts(ctx,
 		keymanager.ListKeymanagerAccountConfig{
-			ShowDepositData:          acm.showDepositData,
 			ShowPrivateKeys:          acm.showPrivateKeys,
 			WalletAccountsDir:        acm.wallet.AccountsDir(),
 			KeymanagerConfigFileName: wallet.KeymanagerConfigFileName,
 		})
 }
 
-func listValidatorIndices(ctx context.Context, km keymanager.IKeymanager, client ethpb.BeaconNodeValidatorClient) error {
+func listValidatorIndices(ctx context.Context, km keymanager.IKeymanager, client iface.ValidatorClient) error {
 	pubKeys, err := km.FetchValidatingPublicKeys(ctx)
 	if err != nil {
 		return errors.Wrap(err, "could not get validating public keys")

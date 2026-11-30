@@ -1,19 +1,19 @@
 package kv
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"testing"
 
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/validator/db/common"
 )
 
 func TestStore_Backup(t *testing.T) {
 	db := setupDB(t, nil)
-	ctx := context.Background()
+	ctx := t.Context()
 	root := [32]byte{1}
 	require.NoError(t, db.SaveGenesisValidatorsRoot(ctx, root[:]))
 	require.NoError(t, db.Backup(ctx, "", true))
@@ -43,7 +43,7 @@ func TestStore_Backup(t *testing.T) {
 func TestStore_NestedBackup(t *testing.T) {
 	keys := [][fieldparams.BLSPubkeyLength]byte{{'A'}, {'B'}}
 	db := setupDB(t, keys)
-	ctx := context.Background()
+	ctx := t.Context()
 	root := [32]byte{1}
 	idxAtt := &ethpb.IndexedAttestation{
 		AttestingIndices: nil,
@@ -63,8 +63,8 @@ func TestStore_NestedBackup(t *testing.T) {
 		Signature: make([]byte, 96),
 	}
 	require.NoError(t, db.SaveGenesisValidatorsRoot(ctx, root[:]))
-	require.NoError(t, db.SaveAttestationForPubKey(context.Background(), keys[0], [32]byte{'C'}, idxAtt))
-	require.NoError(t, db.SaveAttestationForPubKey(context.Background(), keys[1], [32]byte{'C'}, idxAtt))
+	require.NoError(t, db.SaveAttestationForPubKey(t.Context(), keys[0], []byte{'C'}, idxAtt))
+	require.NoError(t, db.SaveAttestationForPubKey(t.Context(), keys[1], []byte{'C'}, idxAtt))
 	require.NoError(t, db.Backup(ctx, "", true))
 
 	backupsPath := filepath.Join(db.databasePath, backupsDirectoryName)
@@ -88,30 +88,32 @@ func TestStore_NestedBackup(t *testing.T) {
 	require.NoError(t, err)
 	require.DeepEqual(t, root[:], genesisRoot)
 
-	hist, err := backedDB.AttestationHistoryForPubKey(context.Background(), keys[0])
+	signingRoot32 := [32]byte{'C'}
+
+	hist, err := backedDB.AttestationHistoryForPubKey(t.Context(), keys[0])
 	require.NoError(t, err)
-	require.DeepEqual(t, &AttestationRecord{
+	require.DeepEqual(t, &common.AttestationRecord{
 		PubKey:      keys[0],
 		Source:      10,
 		Target:      0,
-		SigningRoot: [32]byte{'C'},
+		SigningRoot: signingRoot32[:],
 	}, hist[0])
 
-	hist, err = backedDB.AttestationHistoryForPubKey(context.Background(), keys[1])
+	hist, err = backedDB.AttestationHistoryForPubKey(t.Context(), keys[1])
 	require.NoError(t, err)
-	require.DeepEqual(t, &AttestationRecord{
+	require.DeepEqual(t, &common.AttestationRecord{
 		PubKey:      keys[1],
 		Source:      10,
 		Target:      0,
-		SigningRoot: [32]byte{'C'},
+		SigningRoot: signingRoot32[:],
 	}, hist[0])
 
-	ep, exists, err := backedDB.LowestSignedSourceEpoch(context.Background(), keys[0])
+	ep, exists, err := backedDB.LowestSignedSourceEpoch(t.Context(), keys[0])
 	require.NoError(t, err)
 	require.Equal(t, true, exists)
 	require.Equal(t, 10, int(ep))
 
-	ep, exists, err = backedDB.LowestSignedSourceEpoch(context.Background(), keys[1])
+	ep, exists, err = backedDB.LowestSignedSourceEpoch(t.Context(), keys[1])
 	require.NoError(t, err)
 	require.Equal(t, true, exists)
 	require.Equal(t, 10, int(ep))

@@ -4,23 +4,23 @@ import (
 	"strconv"
 	"testing"
 
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/container/trie"
+	contracts "github.com/OffchainLabs/prysm/v7/contracts/deposit/mock"
+	"github.com/OffchainLabs/prysm/v7/crypto/hash"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/container/trie"
-	contracts "github.com/prysmaticlabs/prysm/v3/contracts/deposit/mock"
-	"github.com/prysmaticlabs/prysm/v3/crypto/hash"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
 )
 
 func TestCreateTrieFromProto_Validation(t *testing.T) {
 	h := hash.Hash([]byte("hi"))
 	genValidLayers := func(num int) []*ethpb.TrieLayer {
 		l := make([]*ethpb.TrieLayer, num)
-		for i := 0; i < num; i++ {
+		for i := range num {
 			l[i] = &ethpb.TrieLayer{
 				Layer: [][]byte{h[:]},
 			}
@@ -65,9 +65,10 @@ func TestCreateTrieFromProto_Validation(t *testing.T) {
 		{
 			trie: &ethpb.SparseMerkleTrie{
 				Layers: genValidLayers(66),
-				Depth:  65,
+				Depth:  63,
 			},
-			errString: "depth exceeds 64",
+			errString: "supported merkle trie depth exceeded (max uint64 depth is 63, " +
+				"theoretical max sparse merkle trie depth is 64)",
 		},
 	}
 	for _, tt := range tests {
@@ -151,6 +152,32 @@ func TestGenerateTrieFromItems_NoItemsProvided(t *testing.T) {
 	if _, err := trie.GenerateTrieFromItems(nil, params.BeaconConfig().DepositContractTreeDepth); err == nil {
 		t.Error("Expected error when providing nil items received nil")
 	}
+}
+
+func TestGenerateTrieFromItems_DepthSupport(t *testing.T) {
+	items := [][]byte{
+		[]byte("A"),
+		[]byte("BB"),
+		[]byte("CCC"),
+		[]byte("DDDD"),
+		[]byte("EEEEE"),
+		[]byte("FFFFFF"),
+		[]byte("GGGGGGG"),
+	}
+	// max supported depth is 62 (uint64 will overflow above this)
+	// max theoretical depth is 64
+	var max_supported_trie_depth uint64 = 62
+	// Supported depth
+	m1, err := trie.GenerateTrieFromItems(items, max_supported_trie_depth)
+	require.NoError(t, err)
+	proof, err := m1.MerkleProof(2)
+	require.NoError(t, err)
+	require.Equal(t, len(proof), int(max_supported_trie_depth)+1)
+	// Unsupported depth
+	_, err = trie.GenerateTrieFromItems(items, max_supported_trie_depth+1)
+	errString := "supported merkle trie depth exceeded (max uint64 depth is 63, " +
+		"theoretical max sparse merkle trie depth is 64)"
+	require.ErrorContains(t, errString, err)
 }
 
 func TestMerkleTrie_VerifyMerkleProofWithDepth(t *testing.T) {
@@ -312,17 +339,17 @@ func BenchmarkGenerateTrieFromItems(b *testing.B) {
 		[]byte("FFFFFF"),
 		[]byte("GGGGGGG"),
 	}
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		_, err := trie.GenerateTrieFromItems(items, params.BeaconConfig().DepositContractTreeDepth)
 		require.NoError(b, err, "Could not generate Merkle trie from items")
 	}
 }
 
 func BenchmarkInsertTrie_Optimized(b *testing.B) {
-	b.StopTimer()
+
 	numDeposits := 16000
 	items := make([][]byte, numDeposits)
-	for i := 0; i < numDeposits; i++ {
+	for i := range numDeposits {
 		someRoot := bytesutil.ToBytes32([]byte(strconv.Itoa(i)))
 		items[i] = someRoot[:]
 	}
@@ -330,14 +357,14 @@ func BenchmarkInsertTrie_Optimized(b *testing.B) {
 	require.NoError(b, err)
 
 	someItem := bytesutil.ToBytes32([]byte("hello-world"))
-	b.StartTimer()
-	for i := 0; i < b.N; i++ {
+
+	for i := 0; b.Loop(); i++ {
 		require.NoError(b, tr.Insert(someItem[:], i%numDeposits))
 	}
 }
 
 func BenchmarkGenerateProof(b *testing.B) {
-	b.StopTimer()
+
 	items := [][]byte{
 		[]byte("A"),
 		[]byte("BB"),
@@ -350,15 +377,14 @@ func BenchmarkGenerateProof(b *testing.B) {
 	normalTrie, err := trie.GenerateTrieFromItems(items, params.BeaconConfig().DepositContractTreeDepth)
 	require.NoError(b, err)
 
-	b.StartTimer()
-	for i := 0; i < b.N; i++ {
+	for b.Loop() {
 		_, err := normalTrie.MerkleProof(3)
 		require.NoError(b, err)
 	}
 }
 
 func BenchmarkVerifyMerkleProofWithDepth(b *testing.B) {
-	b.StopTimer()
+
 	items := [][]byte{
 		[]byte("A"),
 		[]byte("BB"),
@@ -375,8 +401,8 @@ func BenchmarkVerifyMerkleProofWithDepth(b *testing.B) {
 
 	root, err := m.HashTreeRoot()
 	require.NoError(b, err)
-	b.StartTimer()
-	for i := 0; i < b.N; i++ {
+
+	for b.Loop() {
 		if ok := trie.VerifyMerkleProofWithDepth(root[:], items[2], 2, proof, params.BeaconConfig().DepositContractTreeDepth); !ok {
 			b.Error("Merkle proof did not verify")
 		}

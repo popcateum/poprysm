@@ -5,19 +5,19 @@ import (
 	"io"
 	"sync"
 
+	"github.com/OffchainLabs/methodical-ssz/ssz"
 	"github.com/gogo/protobuf/proto"
 	"github.com/golang/snappy"
 	"github.com/pkg/errors"
-	fastssz "github.com/prysmaticlabs/fastssz"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/math"
+
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/math"
 )
 
 var _ NetworkEncoding = (*SszNetworkEncoder)(nil)
 
-// MaxGossipSize allowed for gossip messages.
-var MaxGossipSize = params.BeaconNetworkConfig().GossipMaxSize // 1 Mib.
-var MaxChunkSize = params.BeaconNetworkConfig().MaxChunkSize   // 1 Mib.
+// MaxPayloadSize allowed for gossip and rpc messages.
+var MaxPayloadSize = params.BeaconConfig().MaxPayloadSize // 10 Mib.
 
 // This pool defines the sync pool for our buffered snappy writers, so that they
 // can be constantly reused.
@@ -35,7 +35,7 @@ type SszNetworkEncoder struct{}
 const ProtocolSuffixSSZSnappy = "ssz_snappy"
 
 // EncodeGossip the proto gossip message to the io.Writer.
-func (_ SszNetworkEncoder) EncodeGossip(w io.Writer, msg fastssz.Marshaler) (int, error) {
+func (_ SszNetworkEncoder) EncodeGossip(w io.Writer, msg ssz.Marshaler) (int, error) {
 	if msg == nil {
 		return 0, nil
 	}
@@ -43,8 +43,8 @@ func (_ SszNetworkEncoder) EncodeGossip(w io.Writer, msg fastssz.Marshaler) (int
 	if err != nil {
 		return 0, err
 	}
-	if uint64(len(b)) > MaxGossipSize {
-		return 0, errors.Errorf("gossip message exceeds max gossip size: %d bytes > %d bytes", len(b), MaxGossipSize)
+	if uint64(len(b)) > MaxPayloadSize {
+		return 0, errors.Errorf("gossip message exceeds max gossip size: %d bytes > %d bytes", len(b), MaxPayloadSize)
 	}
 	b = snappy.Encode(nil /*dst*/, b)
 	return w.Write(b)
@@ -52,7 +52,7 @@ func (_ SszNetworkEncoder) EncodeGossip(w io.Writer, msg fastssz.Marshaler) (int
 
 // EncodeWithMaxLength the proto message to the io.Writer. This encoding prefixes the byte slice with a protobuf varint
 // to indicate the size of the message. This checks that the encoded message isn't larger than the provided max limit.
-func (_ SszNetworkEncoder) EncodeWithMaxLength(w io.Writer, msg fastssz.Marshaler) (int, error) {
+func (_ SszNetworkEncoder) EncodeWithMaxLength(w io.Writer, msg ssz.Marshaler) (int, error) {
 	if msg == nil {
 		return 0, nil
 	}
@@ -60,11 +60,11 @@ func (_ SszNetworkEncoder) EncodeWithMaxLength(w io.Writer, msg fastssz.Marshale
 	if err != nil {
 		return 0, err
 	}
-	if uint64(len(b)) > MaxChunkSize {
+	if uint64(len(b)) > MaxPayloadSize {
 		return 0, fmt.Errorf(
 			"size of encoded message is %d which is larger than the provided max limit of %d",
 			len(b),
-			MaxChunkSize,
+			MaxPayloadSize,
 		)
 	}
 	// write varint first
@@ -75,13 +75,16 @@ func (_ SszNetworkEncoder) EncodeWithMaxLength(w io.Writer, msg fastssz.Marshale
 	return writeSnappyBuffer(w, b)
 }
 
-func doDecode(b []byte, to fastssz.Unmarshaler) error {
+func doDecode(b []byte, to ssz.Unmarshaler) error {
 	return to.UnmarshalSSZ(b)
 }
 
 // DecodeGossip decodes the bytes to the protobuf gossip message provided.
-func (_ SszNetworkEncoder) DecodeGossip(b []byte, to fastssz.Unmarshaler) error {
-	b, err := DecodeSnappy(b, MaxGossipSize)
+func (_ SszNetworkEncoder) DecodeGossip(b []byte, to ssz.Unmarshaler) error {
+	if uint64(len(b)) > MaxCompressedLen(MaxPayloadSize) {
+		return fmt.Errorf("gossip message exceeds maximum compressed limit: %d", MaxCompressedLen(MaxPayloadSize))
+	}
+	b, err := DecodeSnappy(b, MaxPayloadSize)
 	if err != nil {
 		return err
 	}
@@ -97,6 +100,12 @@ func DecodeSnappy(msg []byte, maxSize uint64) ([]byte, error) {
 	if uint64(size) > maxSize {
 		return nil, errors.Errorf("snappy message exceeds max size: %d bytes > %d bytes", size, maxSize)
 	}
+
+	// Reject claimed lengths the input cannot possibly expand to.
+	if maxLen := maxSnappyDecodedLen(len(msg)); uint64(size) > maxLen {
+		return nil, errors.Errorf("snappy message claims more data than it can hold: %d bytes > %d bytes", size, maxLen)
+	}
+
 	msg, err = snappy.Decode(nil /*dst*/, msg)
 	if err != nil {
 		return nil, err
@@ -104,18 +113,54 @@ func DecodeSnappy(msg []byte, maxSize uint64) ([]byte, error) {
 	return msg, nil
 }
 
-// DecodeWithMaxLength the bytes from io.Reader to the protobuf message provided.
-// This checks that the decoded message isn't larger than the provided max limit.
-func (e SszNetworkEncoder) DecodeWithMaxLength(r io.Reader, to fastssz.Unmarshaler) error {
+// maxSnappyDecodedLen returns the largest decoded length a snappy block of
+// `compressedLen` bytes can produce.
+//
+// A snappy block is a varint header followed by a sequence of elements.
+// Only copy elements produce more output than input, by repeating bytes
+// already emitted. Per the spec, section 2.2:
+//
+//   - copy with 1-byte offset: 2 bytes, emits at most 11 bytes (ratio 5.5)
+//   - copy with 2-byte offset: 3 bytes, emits at most 64 bytes (ratio ~21.3)
+//   - copy with 4-byte offset: 5 bytes, emits at most 64 bytes (ratio 12.8)
+//
+// Literals emit at most as many bytes as they consume. The highest ratio is
+// therefore the 3-byte copy emitting 64 bytes, so no block can expand more
+// than 64/3 times. Counting the header bytes as input only loosens the bound,
+// so a valid block is never rejected.
+//
+// Spec: https://github.com/google/snappy/blob/main/format_description.txt
+func maxSnappyDecodedLen(compressedLen int) uint64 {
+	const (
+		maxCopyLen      = 64 // Longest output of a single copy element.
+		minCopyTagBytes = 3  // Size of the copy element with a 2-byte offset.
+	)
+
+	return uint64(compressedLen) * maxCopyLen / minCopyTagBytes
+}
+
+// MaxSizer reports the maximum SSZ-encoded size of a message.
+type MaxSizer interface {
+	MaxSizeSSZ() int
+}
+
+// DecodeWithMaxLength decodes an RPC message within its SSZ type and global size limits.
+func (e SszNetworkEncoder) DecodeWithMaxLength(r io.Reader, to ssz.Unmarshaler) error {
 	msgLen, err := readVarint(r)
 	if err != nil {
 		return err
 	}
-	if msgLen > MaxChunkSize {
+	maxLen := MaxPayloadSize
+	if sizer, ok := to.(MaxSizer); ok {
+		if typeMax := sizer.MaxSizeSSZ(); typeMax >= 0 && uint64(typeMax) < maxLen {
+			maxLen = uint64(typeMax)
+		}
+	}
+	if msgLen > maxLen {
 		return fmt.Errorf(
 			"remaining bytes %d goes over the provided max limit of %d",
 			msgLen,
-			MaxChunkSize,
+			maxLen,
 		)
 	}
 	msgMax, err := e.MaxLength(msgLen)
@@ -154,6 +199,18 @@ func (_ SszNetworkEncoder) MaxLength(length uint64) (int, error) {
 		return 0, errors.Errorf("max encoded length is negative: %d", maxLen)
 	}
 	return maxLen, nil
+}
+
+// MaxCompressedLen returns the maximum compressed size for a given payload size.
+//
+// Spec pseudocode definition:
+// def max_compressed_len(n: uint64) -> uint64:
+//
+//	# Worst-case compressed length for a given payload of size n when using snappy:
+//	# https://github.com/google/snappy/blob/32ded457c0b1fe78ceb8397632c416568d6714a0/snappy.cc#L218C1-L218C47
+//	return uint64(32 + n + n / 6)
+func MaxCompressedLen(n uint64) uint64 {
+	return 32 + n + n/6
 }
 
 // Writes a bytes value through a snappy buffered writer.
@@ -199,14 +256,4 @@ func newBufferedWriter(w io.Writer) *snappy.Writer {
 	}
 	bufW.Reset(w)
 	return bufW
-}
-
-// SetMaxGossipSizeForBellatrix sets the MaxGossipSize to 10Mb.
-func SetMaxGossipSizeForBellatrix() {
-	MaxGossipSize = params.BeaconNetworkConfig().GossipMaxSizeBellatrix
-}
-
-// SetMaxChunkSizeForBellatrix sets the MaxChunkSize to 10Mb.
-func SetMaxChunkSizeForBellatrix() {
-	MaxChunkSize = params.BeaconNetworkConfig().MaxChunkSizeBellatrix
 }

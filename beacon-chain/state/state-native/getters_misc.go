@@ -1,16 +1,24 @@
 package state_native
 
 import (
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
+	"time"
+
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/runtime/version"
 )
 
-// GenesisTime of the beacon state as a uint64.
-func (b *BeaconState) GenesisTime() uint64 {
+// Id is the identifier of the beacon state.
+func (b *BeaconState) Id() uint64 {
+	return b.id
+}
+
+// GenesisTime of the beacon state as a time.Time.
+func (b *BeaconState) GenesisTime() time.Time {
 	b.lock.RLock()
 	defer b.lock.RUnlock()
 
-	return b.genesisTime
+	return time.Unix(int64(b.genesisTime), 0)
 }
 
 // GenesisValidatorsRoot of the beacon state.
@@ -29,7 +37,7 @@ func (b *BeaconState) Version() int {
 }
 
 // Slot of the current beacon chain state.
-func (b *BeaconState) Slot() types.Slot {
+func (b *BeaconState) Slot() primitives.Slot {
 	b.lock.RLock()
 	defer b.lock.RUnlock()
 
@@ -78,12 +86,24 @@ func (b *BeaconState) HistoricalRoots() [][]byte {
 	return b.historicalRoots.Slice()
 }
 
-// balancesLength returns the length of the balances slice.
-// This assumes that a lock is already held on BeaconState.
-func (b *BeaconState) balancesLength() int {
-	if b.balances == nil {
-		return 0
+// HistoricalSummaries of the beacon state.
+func (b *BeaconState) HistoricalSummaries() ([]*ethpb.HistoricalSummary, error) {
+	if b.version < version.Capella {
+		return nil, errNotSupported("HistoricalSummaries", b.version)
 	}
 
-	return len(b.balances)
+	if b.historicalSummaries == nil {
+		return nil, nil
+	}
+
+	b.lock.RLock()
+	defer b.lock.RUnlock()
+
+	return b.historicalSummariesVal(), nil
+}
+
+// historicalSummariesVal of the beacon state.
+// This assumes that a lock is already held on BeaconState.
+func (b *BeaconState) historicalSummariesVal() []*ethpb.HistoricalSummary {
+	return ethpb.CopySlice(b.historicalSummaries)
 }

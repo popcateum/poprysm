@@ -1,3 +1,5 @@
+//go:build minimal
+
 package validator
 
 import (
@@ -5,9 +7,9 @@ import (
 	"sort"
 	"testing"
 
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	v2 "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	v2 "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
 )
 
 func TestProposerSyncContributions_FilterByBlockRoot(t *testing.T) {

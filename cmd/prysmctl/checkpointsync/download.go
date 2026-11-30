@@ -5,8 +5,9 @@ import (
 	"os"
 	"time"
 
-	"github.com/prysmaticlabs/prysm/v3/api/client/beacon"
-	log "github.com/sirupsen/logrus"
+	"github.com/OffchainLabs/prysm/v7/api/client"
+	"github.com/OffchainLabs/prysm/v7/api/client/beacon"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/sync/checkpoint"
 	"github.com/urfave/cli/v2"
 )
 
@@ -19,7 +20,12 @@ var downloadCmd = &cli.Command{
 	Name:    "download",
 	Aliases: []string{"dl"},
 	Usage:   "Download the latest finalized state and the most recent block it integrates. To be used for checkpoint sync.",
-	Action:  cliActionDownload,
+	Action: func(cliCtx *cli.Context) error {
+		if err := cliActionDownload(cliCtx); err != nil {
+			log.WithError(err).Fatal("Could not download checkpoint-sync data")
+		}
+		return nil
+	},
 	Flags: []cli.Flag{
 		&cli.StringFlag{
 			Name:        "beacon-node-host",
@@ -40,7 +46,7 @@ func cliActionDownload(_ *cli.Context) error {
 	ctx := context.Background()
 	f := downloadFlags
 
-	opts := []beacon.ClientOpt{beacon.WithTimeout(f.Timeout)}
+	opts := []client.ClientOpt{client.WithTimeout(f.Timeout), client.WithMaxBodySize(client.MaxBodySizeState)}
 	client, err := beacon.NewClient(downloadFlags.BeaconNodeHost, opts...)
 	if err != nil {
 		return err
@@ -51,7 +57,7 @@ func cliActionDownload(_ *cli.Context) error {
 		return err
 	}
 
-	od, err := beacon.DownloadFinalizedData(ctx, client)
+	od, err := checkpoint.DownloadFinalizedData(ctx, client)
 	if err != nil {
 		return err
 	}
@@ -60,13 +66,13 @@ func cliActionDownload(_ *cli.Context) error {
 	if err != nil {
 		return err
 	}
-	log.Printf("saved ssz-encoded block to to %s", blockPath)
+	log.Printf("Saved ssz-encoded block to %s", blockPath)
 
 	statePath, err := od.SaveState(cwd)
 	if err != nil {
 		return err
 	}
-	log.Printf("saved ssz-encoded state to to %s", statePath)
+	log.Printf("Saved ssz-encoded state to %s", statePath)
 
 	return nil
 }

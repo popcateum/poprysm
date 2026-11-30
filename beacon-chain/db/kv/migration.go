@@ -14,7 +14,7 @@ var migrations = []migration{
 	migrateArchivedIndex,
 	migrateBlockSlotIndex,
 	migrateStateValidators,
-	migrateBlindedBeaconBlocksEnabled,
+	migrateFinalizedParent,
 }
 
 // RunMigrations defined in the migrations array.

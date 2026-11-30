@@ -39,14 +39,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.19.13'
+          go-version-file: go.mod
           cache: false
       - name: Build, test and package
         run: |
           set -euo pipefail
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-popcateum([.][0-9]+)?$ ]]
           test "$(go env GOOS)/$(go env GOARCH)" = "$TARGET_OS/$TARGET_ARCH"
-          version_pkg=github.com/prysmaticlabs/prysm/v3/runtime/version
+          version_pkg=github.com/OffchainLabs/prysm/v7/runtime/version
           ldflags="-linkmode=external -X $version_pkg.gitTag=$RELEASE_TAG -X $version_pkg.gitCommit=$GITHUB_SHA"
           ldflags+=" -X $version_pkg.buildDate=$(git show -s --format=%cI HEAD) -X $version_pkg.buildDateUnix=$(git show -s --format=%ct HEAD)"
           tags=""
@@ -56,10 +56,10 @@ jobs:
             linux) ldflags+=" -extldflags=-static"; tags=netgo,osusergo ;;
             windows) ldflags+=" -extldflags=-static"; exe=poprysm.exe ;;
           esac
-          go test -mod=readonly -ldflags "$ldflags" -tags "${tags:+$tags,}develop" ./cmd/poprysm ./beacon-chain/node/registration ./config/params ./crypto/bls/blst -run '^(TestCommand|TestBeaconDNSBootnodes|TestPopcateumMainnet|TestSignVerify)$'
+          go test -mod=readonly -ldflags "$ldflags" -tags "${tags:+$tags,}develop" ./cmd/poprysm ./beacon-chain/node/registration ./genesis ./crypto/bls/blst -run '^(TestCommand|TestBeaconDNSBootnodes|TestPopcateumProductionGenesisAndSchedule|TestSignVerify)$'
           mkdir -p package dist
           go build -mod=readonly -trimpath -ldflags "-s -w $ldflags" -tags "$tags" -o "package/$exe" ./cmd/poprysm
-          test "$(./package/"$exe" --version)" = "Poprysm/$RELEASE_TAG/$GITHUB_SHA (Prysm v3.1.2)"
+          test "$(./package/"$exe" --version)" = "Poprysm/$RELEASE_TAG/$GITHUB_SHA (Prysm v7.3.2)"
           ./package/"$exe" beacon --help > /dev/null
           ./package/"$exe" validator --help > /dev/null
           cp README.md LICENSE.md TERMS_OF_SERVICE.md package/

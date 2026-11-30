@@ -1,11 +1,13 @@
 package types
 
 import (
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
+	"errors"
+
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
 )
 
 // RPCGoodbyeCode represents goodbye code, used in sync package.
-type RPCGoodbyeCode = types.SSZUint64
+type RPCGoodbyeCode = primitives.SSZUint64
 
 const (
 	// Spec defined codes.
@@ -35,8 +37,8 @@ var GoodbyeCodeMessages = map[RPCGoodbyeCode]string{
 
 // ErrToGoodbyeCode converts given error to RPC goodbye code.
 func ErrToGoodbyeCode(err error) RPCGoodbyeCode {
-	switch err {
-	case ErrWrongForkDigestVersion:
+	switch {
+	case errors.Is(err, ErrWrongForkDigestVersion):
 		return GoodbyeCodeWrongNetwork
 	default:
 		return GoodbyeCodeGenericError

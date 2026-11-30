@@ -1,42 +1,47 @@
+//go:build minimal
+
 package validator
 
 import (
-	"context"
 	"math/rand"
 	"sync"
 	"testing"
 	"time"
 
-	mock "github.com/prysmaticlabs/prysm/v3/beacon-chain/blockchain/testing"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/cache"
-	dbutil "github.com/prysmaticlabs/prysm/v3/beacon-chain/db/testing"
-	doublylinkedtree "github.com/prysmaticlabs/prysm/v3/beacon-chain/forkchoice/doubly-linked-tree"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/operations/attestations"
-	mockp2p "github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/testing"
-	state_native "github.com/prysmaticlabs/prysm/v3/beacon-chain/state/state-native"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/state/stategen"
-	mockSync "github.com/prysmaticlabs/prysm/v3/beacon-chain/sync/initial-sync/testing"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
-	prysmTime "github.com/prysmaticlabs/prysm/v3/time"
+	mock "github.com/OffchainLabs/prysm/v7/beacon-chain/blockchain/testing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/cache"
+	dbutil "github.com/OffchainLabs/prysm/v7/beacon-chain/db/testing"
+	doublylinkedtree "github.com/OffchainLabs/prysm/v7/beacon-chain/forkchoice/doubly-linked-tree"
+	forkchoicetypes "github.com/OffchainLabs/prysm/v7/beacon-chain/forkchoice/types"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/operations/attestations"
+	mockp2p "github.com/OffchainLabs/prysm/v7/beacon-chain/p2p/testing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/rpc/core"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state/stategen"
+	mockSync "github.com/OffchainLabs/prysm/v7/beacon-chain/sync/initial-sync/testing"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
+	prysmTime "github.com/OffchainLabs/prysm/v7/time"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
-func TestProposeAttestation_OK(t *testing.T) {
+func TestProposeAttestation(t *testing.T) {
+	chainService := &mock.ChainService{}
 	attesterServer := &Server{
-		HeadFetcher:       &mock.ChainService{},
-		P2P:               &mockp2p.MockBroadcaster{},
-		AttestationCache:  cache.NewAttestationCache(),
-		AttPool:           attestations.NewPool(),
-		OperationNotifier: (&mock.ChainService{}).OperationNotifier(),
+		HeadFetcher:             chainService,
+		P2P:                     &mockp2p.MockBroadcaster{},
+		AttPool:                 attestations.NewPool(),
+		OperationNotifier:       (&mock.ChainService{}).OperationNotifier(),
+		TimeFetcher:             chainService,
+		AttestationStateFetcher: chainService,
+		SyncChecker:             &mockSync.Sync{IsSyncing: false},
 	}
 	head := util.NewBeaconBlock()
 	head.Block.Slot = 999
@@ -45,7 +50,7 @@ func TestProposeAttestation_OK(t *testing.T) {
 	require.NoError(t, err)
 
 	validators := make([]*ethpb.Validator, 64)
-	for i := 0; i < len(validators); i++ {
+	for i := range validators {
 		validators[i] = &ethpb.Validator{
 			PublicKey:             make([]byte, 48),
 			WithdrawalCredentials: make([]byte, 32),
@@ -54,39 +59,217 @@ func TestProposeAttestation_OK(t *testing.T) {
 		}
 	}
 
-	state, err := util.NewBeaconState()
-	require.NoError(t, err)
-	require.NoError(t, state.SetSlot(params.BeaconConfig().SlotsPerEpoch+1))
-	require.NoError(t, state.SetValidators(validators))
-
 	sk, err := bls.RandKey()
 	require.NoError(t, err)
 	sig := sk.Sign([]byte("dummy_test_data"))
-	req := &ethpb.Attestation{
-		Signature: sig.Marshal(),
-		Data: &ethpb.AttestationData{
-			BeaconBlockRoot: root[:],
-			Source:          &ethpb.Checkpoint{Root: make([]byte, 32)},
-			Target:          &ethpb.Checkpoint{Root: make([]byte, 32)},
-		},
-	}
-	_, err = attesterServer.ProposeAttestation(context.Background(), req)
-	assert.NoError(t, err)
+
+	t.Run("Phase 0", func(t *testing.T) {
+		state, err := util.NewBeaconState()
+		require.NoError(t, err)
+		require.NoError(t, state.SetSlot(params.BeaconConfig().SlotsPerEpoch+1))
+		require.NoError(t, state.SetValidators(validators))
+
+		req := &ethpb.Attestation{
+			Signature: sig.Marshal(),
+			Data: &ethpb.AttestationData{
+				BeaconBlockRoot: root[:],
+				Source:          &ethpb.Checkpoint{Root: make([]byte, 32)},
+				Target:          &ethpb.Checkpoint{Root: make([]byte, 32)},
+			},
+		}
+		_, err = attesterServer.ProposeAttestation(t.Context(), req)
+		assert.NoError(t, err)
+	})
+	t.Run("Phase 0 post electra", func(t *testing.T) {
+		params.SetupTestConfigCleanup(t)
+		config := params.BeaconConfig()
+		config.ElectraForkEpoch = 0
+		params.OverrideBeaconConfig(config)
+
+		state, err := util.NewBeaconState()
+		require.NoError(t, err)
+		require.NoError(t, state.SetSlot(params.BeaconConfig().SlotsPerEpoch+1))
+		require.NoError(t, state.SetValidators(validators))
+
+		req := &ethpb.Attestation{
+			Signature: sig.Marshal(),
+			Data: &ethpb.AttestationData{
+				BeaconBlockRoot: root[:],
+				Source:          &ethpb.Checkpoint{Root: make([]byte, 32)},
+				Target:          &ethpb.Checkpoint{Root: make([]byte, 32)},
+			},
+		}
+		_, err = attesterServer.ProposeAttestation(t.Context(), req)
+		assert.ErrorContains(t, "old attestation format", err)
+	})
+	t.Run("Electra", func(t *testing.T) {
+		params.SetupTestConfigCleanup(t)
+		config := params.BeaconConfig()
+		config.ElectraForkEpoch = 0
+		params.OverrideBeaconConfig(config)
+
+		state, err := util.NewBeaconStateElectra()
+		require.NoError(t, err)
+		require.NoError(t, state.SetSlot(params.BeaconConfig().SlotsPerEpoch+1))
+		require.NoError(t, state.SetValidators(validators))
+		chainService.State = state
+
+		req := &ethpb.SingleAttestation{
+			Signature: sig.Marshal(),
+			Data: &ethpb.AttestationData{
+				BeaconBlockRoot: root[:],
+				Source:          &ethpb.Checkpoint{Root: make([]byte, 32)},
+				Target:          &ethpb.Checkpoint{Root: make([]byte, 32)},
+			},
+		}
+		_, err = attesterServer.ProposeAttestationElectra(t.Context(), req)
+		assert.NoError(t, err)
+	})
+	t.Run("Electra att too early", func(t *testing.T) {
+		req := &ethpb.SingleAttestation{
+			Signature: sig.Marshal(),
+			Data: &ethpb.AttestationData{
+				BeaconBlockRoot: root[:],
+				Source:          &ethpb.Checkpoint{Root: make([]byte, 32)},
+				Target:          &ethpb.Checkpoint{Root: make([]byte, 32)},
+			},
+		}
+		_, err = attesterServer.ProposeAttestationElectra(t.Context(), req)
+		assert.ErrorContains(t, "ProposeAttestationElectra not supported yet", err)
+	})
+	t.Run("Gloas rejects committee index >= 2", func(t *testing.T) {
+		params.SetupTestConfigCleanup(t)
+		config := params.BeaconConfig().Copy()
+		config.ElectraForkEpoch = 0
+		config.GloasForkEpoch = 0
+		params.OverrideBeaconConfig(config)
+
+		req := &ethpb.SingleAttestation{
+			Signature: sig.Marshal(),
+			Data: &ethpb.AttestationData{
+				Slot:            params.BeaconConfig().SlotsPerEpoch + 1,
+				CommitteeIndex:  2,
+				BeaconBlockRoot: root[:],
+				Source:          &ethpb.Checkpoint{Root: make([]byte, 32)},
+				Target:          &ethpb.Checkpoint{Root: make([]byte, 32)},
+			},
+		}
+		_, err = attesterServer.ProposeAttestationElectra(t.Context(), req)
+		assert.ErrorContains(t, "index must be < 2 post-Gloas", err)
+	})
+	t.Run("Gloas rejects index 1 for same slot", func(t *testing.T) {
+		params.SetupTestConfigCleanup(t)
+		config := params.BeaconConfig().Copy()
+		config.ElectraForkEpoch = 0
+		config.GloasForkEpoch = 0
+		params.OverrideBeaconConfig(config)
+
+		attSlot := params.BeaconConfig().SlotsPerEpoch + 1
+		server := &Server{
+			HeadFetcher:             chainService,
+			P2P:                     &mockp2p.MockBroadcaster{},
+			AttPool:                 attestations.NewPool(),
+			OperationNotifier:       (&mock.ChainService{}).OperationNotifier(),
+			TimeFetcher:             chainService,
+			AttestationStateFetcher: chainService,
+			SyncChecker:             &mockSync.Sync{IsSyncing: false},
+			ForkchoiceFetcher:       &mock.ChainService{BlockSlot: attSlot},
+		}
+		req := &ethpb.SingleAttestation{
+			Signature: sig.Marshal(),
+			Data: &ethpb.AttestationData{
+				Slot:            attSlot,
+				CommitteeIndex:  1,
+				BeaconBlockRoot: root[:],
+				Source:          &ethpb.Checkpoint{Root: make([]byte, 32)},
+				Target:          &ethpb.Checkpoint{Root: make([]byte, 32)},
+			},
+		}
+		_, err = server.ProposeAttestationElectra(t.Context(), req)
+		assert.ErrorContains(t, "same slot attestations must use index 0 post-Gloas", err)
+	})
+	t.Run("Gloas allows index 1 for prior slot", func(t *testing.T) {
+		params.SetupTestConfigCleanup(t)
+		config := params.BeaconConfig().Copy()
+		config.ElectraForkEpoch = 0
+		config.GloasForkEpoch = 0
+		params.OverrideBeaconConfig(config)
+
+		attSlot := params.BeaconConfig().SlotsPerEpoch + 1
+		state, err := util.NewBeaconStateElectra()
+		require.NoError(t, err)
+		require.NoError(t, state.SetSlot(attSlot))
+		require.NoError(t, state.SetValidators(validators))
+		cs := &mock.ChainService{State: state, BlockSlot: attSlot - 1}
+		server := &Server{
+			HeadFetcher:             cs,
+			P2P:                     &mockp2p.MockBroadcaster{},
+			AttPool:                 attestations.NewPool(),
+			OperationNotifier:       (&mock.ChainService{}).OperationNotifier(),
+			TimeFetcher:             cs,
+			AttestationStateFetcher: cs,
+			SyncChecker:             &mockSync.Sync{IsSyncing: false},
+			ForkchoiceFetcher:       cs,
+		}
+		req := &ethpb.SingleAttestation{
+			Signature: sig.Marshal(),
+			Data: &ethpb.AttestationData{
+				Slot:            attSlot,
+				CommitteeIndex:  1,
+				BeaconBlockRoot: root[:],
+				Source:          &ethpb.Checkpoint{Root: make([]byte, 32)},
+				Target:          &ethpb.Checkpoint{Root: make([]byte, 32)},
+			},
+		}
+		_, err = server.ProposeAttestationElectra(t.Context(), req)
+		assert.NoError(t, err)
+	})
 }
 
 func TestProposeAttestation_IncorrectSignature(t *testing.T) {
 	attesterServer := &Server{
 		HeadFetcher:       &mock.ChainService{},
 		P2P:               &mockp2p.MockBroadcaster{},
-		AttestationCache:  cache.NewAttestationCache(),
 		AttPool:           attestations.NewPool(),
 		OperationNotifier: (&mock.ChainService{}).OperationNotifier(),
+		SyncChecker:       &mockSync.Sync{IsSyncing: false},
 	}
 
 	req := util.HydrateAttestation(&ethpb.Attestation{})
 	wanted := "Incorrect attestation signature"
-	_, err := attesterServer.ProposeAttestation(context.Background(), req)
+	_, err := attesterServer.ProposeAttestation(t.Context(), req)
 	assert.ErrorContains(t, wanted, err)
+}
+
+func TestProposeAttestation_Syncing(t *testing.T) {
+	attesterServer := &Server{
+		SyncChecker: &mockSync.Sync{IsSyncing: true},
+	}
+
+	req := util.HydrateAttestation(&ethpb.Attestation{})
+	_, err := attesterServer.ProposeAttestation(t.Context(), req)
+	assert.ErrorContains(t, "Syncing to latest head", err)
+	s, ok := status.FromError(err)
+	require.Equal(t, true, ok)
+	assert.Equal(t, codes.Unavailable, s.Code())
+}
+
+func TestProposeAttestationElectra_Syncing(t *testing.T) {
+	attesterServer := &Server{
+		SyncChecker: &mockSync.Sync{IsSyncing: true},
+	}
+
+	req := &ethpb.SingleAttestation{
+		Data: &ethpb.AttestationData{
+			Source: &ethpb.Checkpoint{Root: make([]byte, 32)},
+			Target: &ethpb.Checkpoint{Root: make([]byte, 32)},
+		},
+	}
+	_, err := attesterServer.ProposeAttestationElectra(t.Context(), req)
+	assert.ErrorContains(t, "Syncing to latest head", err)
+	s, ok := status.FromError(err)
+	require.Equal(t, true, ok)
+	assert.Equal(t, codes.Unavailable, s.Code())
 }
 
 func TestGetAttestationData_OK(t *testing.T) {
@@ -94,54 +277,45 @@ func TestGetAttestationData_OK(t *testing.T) {
 	block.Block.Slot = 3*params.BeaconConfig().SlotsPerEpoch + 1
 	targetBlock := util.NewBeaconBlock()
 	targetBlock.Block.Slot = 1 * params.BeaconConfig().SlotsPerEpoch
+	targetRoot, err := targetBlock.Block.HashTreeRoot()
+	require.NoError(t, err, "Could not get signing root for target block")
+
 	justifiedBlock := util.NewBeaconBlock()
 	justifiedBlock.Block.Slot = 2 * params.BeaconConfig().SlotsPerEpoch
 	blockRoot, err := block.Block.HashTreeRoot()
 	require.NoError(t, err, "Could not hash beacon block")
 	justifiedRoot, err := justifiedBlock.Block.HashTreeRoot()
 	require.NoError(t, err, "Could not get signing root for justified block")
-	targetRoot, err := targetBlock.Block.HashTreeRoot()
-	require.NoError(t, err, "Could not get signing root for target block")
 	slot := 3*params.BeaconConfig().SlotsPerEpoch + 1
 	beaconState, err := util.NewBeaconState()
 	require.NoError(t, err)
 	require.NoError(t, beaconState.SetSlot(slot))
-	err = beaconState.SetCurrentJustifiedCheckpoint(&ethpb.Checkpoint{
+	justifiedCheckpoint := &ethpb.Checkpoint{
 		Epoch: 2,
 		Root:  justifiedRoot[:],
-	})
-	require.NoError(t, err)
-
-	blockRoots := beaconState.BlockRoots()
-	blockRoots[1] = blockRoot[:]
-	blockRoots[1*params.BeaconConfig().SlotsPerEpoch] = targetRoot[:]
-	blockRoots[2*params.BeaconConfig().SlotsPerEpoch] = justifiedRoot[:]
-	require.NoError(t, beaconState.SetBlockRoots(blockRoots))
-	chainService := &mock.ChainService{
-		Genesis: time.Now(),
 	}
+	require.NoError(t, beaconState.SetCurrentJustifiedCheckpoint(justifiedCheckpoint))
 	offset := int64(slot.Mul(params.BeaconConfig().SecondsPerSlot))
 	attesterServer := &Server{
-		P2P:              &mockp2p.MockBroadcaster{},
-		SyncChecker:      &mockSync.Sync{IsSyncing: false},
-		AttestationCache: cache.NewAttestationCache(),
-		HeadFetcher: &mock.ChainService{
-			State: beaconState, Root: blockRoot[:],
+		SyncChecker:           &mockSync.Sync{IsSyncing: false},
+		OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+		TimeFetcher:           &mock.ChainService{Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second)},
+		CoreService: &core.Service{
+			HeadFetcher: &mock.ChainService{TargetRoot: targetRoot, Root: blockRoot[:], State: beaconState},
+			GenesisTimeFetcher: &mock.ChainService{
+				Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second),
+			},
+			FinalizedFetcher:      &mock.ChainService{CurrentJustifiedCheckPoint: justifiedCheckpoint},
+			AttestationCache:      cache.NewAttestationDataCache(),
+			OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
 		},
-		FinalizationFetcher: &mock.ChainService{
-			CurrentJustifiedCheckPoint: beaconState.CurrentJustifiedCheckpoint(),
-		},
-		TimeFetcher: &mock.ChainService{
-			Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second),
-		},
-		StateNotifier: chainService.StateNotifier(),
 	}
 
 	req := &ethpb.AttestationDataRequest{
 		CommitteeIndex: 0,
 		Slot:           3*params.BeaconConfig().SlotsPerEpoch + 1,
 	}
-	res, err := attesterServer.GetAttestationData(context.Background(), req)
+	res, err := attesterServer.GetAttestationData(t.Context(), req)
 	require.NoError(t, err, "Could not get attestation info at slot")
 
 	expectedInfo := &ethpb.AttestationData{
@@ -153,7 +327,7 @@ func TestGetAttestationData_OK(t *testing.T) {
 		},
 		Target: &ethpb.Checkpoint{
 			Epoch: 3,
-			Root:  blockRoot[:],
+			Root:  targetRoot[:],
 		},
 	}
 
@@ -162,11 +336,142 @@ func TestGetAttestationData_OK(t *testing.T) {
 	}
 }
 
+func TestGetAttestationData_CachedDataFromPreviousHead(t *testing.T) {
+	slot := 3*params.BeaconConfig().SlotsPerEpoch + 1
+
+	headBlock := util.NewBeaconBlock()
+	headBlock.Block.Slot = slot
+	headRoot, err := headBlock.Block.HashTreeRoot()
+	require.NoError(t, err)
+
+	targetBlock := util.NewBeaconBlock()
+	targetBlock.Block.Slot = 1 * params.BeaconConfig().SlotsPerEpoch
+	targetRoot, err := targetBlock.Block.HashTreeRoot()
+	require.NoError(t, err)
+
+	justifiedBlock := util.NewBeaconBlock()
+	justifiedBlock.Block.Slot = 2 * params.BeaconConfig().SlotsPerEpoch
+	justifiedRoot, err := justifiedBlock.Block.HashTreeRoot()
+	require.NoError(t, err)
+
+	justifiedCheckpoint := &ethpb.Checkpoint{Epoch: 2, Root: justifiedRoot[:]}
+	beaconState, err := util.NewBeaconState()
+	require.NoError(t, err)
+	require.NoError(t, beaconState.SetSlot(slot))
+	require.NoError(t, beaconState.SetCurrentJustifiedCheckpoint(justifiedCheckpoint))
+
+	offset := int64(slot.Mul(params.BeaconConfig().SecondsPerSlot))
+	genesis := time.Now().Add(time.Duration(-1*offset) * time.Second)
+
+	// A server whose head is headRoot, serving attestation data out of attCache.
+	newServer := func(attCache *cache.AttestationDataCache) *Server {
+		return &Server{
+			SyncChecker:           &mockSync.Sync{IsSyncing: false},
+			OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+			TimeFetcher:           &mock.ChainService{Genesis: genesis},
+			CoreService: &core.Service{
+				HeadFetcher:           &mock.ChainService{TargetRoot: targetRoot, Root: headRoot[:], State: beaconState},
+				GenesisTimeFetcher:    &mock.ChainService{Genesis: genesis},
+				FinalizedFetcher:      &mock.ChainService{CurrentJustifiedCheckPoint: justifiedCheckpoint},
+				AttestationCache:      attCache,
+				OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+			},
+		}
+	}
+	req := &ethpb.AttestationDataRequest{CommitteeIndex: 0, Slot: slot}
+
+	t.Run("data from a previous head is recomputed", func(t *testing.T) {
+		previousHeadRoot := [32]byte{'p', 'r', 'e', 'v'}
+		attCache := cache.NewAttestationDataCache()
+		require.NoError(t, attCache.Put(&cache.AttestationConsensusData{
+			Slot:     slot,
+			HeadRoot: previousHeadRoot[:],
+			Target:   forkchoicetypes.Checkpoint{Epoch: 3, Root: targetRoot},
+			Source:   forkchoicetypes.Checkpoint{Epoch: 2, Root: justifiedRoot},
+		}))
+
+		res, err := newServer(attCache).GetAttestationData(t.Context(), req)
+		require.NoError(t, err)
+		require.DeepEqual(t, headRoot[:], res.BeaconBlockRoot)
+	})
+
+	t.Run("data from the current head is served from the cache", func(t *testing.T) {
+		cachedTargetRoot := [32]byte{'c', 'a', 'c', 'h', 'e', 'd'}
+		attCache := cache.NewAttestationDataCache()
+		require.NoError(t, attCache.Put(&cache.AttestationConsensusData{
+			Slot:     slot,
+			HeadRoot: headRoot[:],
+			Target:   forkchoicetypes.Checkpoint{Epoch: 3, Root: cachedTargetRoot},
+			Source:   forkchoicetypes.Checkpoint{Epoch: 2, Root: justifiedRoot},
+		}))
+
+		res, err := newServer(attCache).GetAttestationData(t.Context(), req)
+		require.NoError(t, err)
+		require.DeepEqual(t, headRoot[:], res.BeaconBlockRoot)
+		require.DeepEqual(t, cachedTargetRoot[:], res.Target.Root, "response was not served from the cache")
+	})
+}
+
+func BenchmarkGetAttestationDataConcurrent(b *testing.B) {
+	block := util.NewBeaconBlock()
+	block.Block.Slot = 3*params.BeaconConfig().SlotsPerEpoch + 1
+	targetBlock := util.NewBeaconBlock()
+	targetBlock.Block.Slot = 1 * params.BeaconConfig().SlotsPerEpoch
+	targetRoot, err := targetBlock.Block.HashTreeRoot()
+	require.NoError(b, err, "Could not get signing root for target block")
+
+	justifiedBlock := util.NewBeaconBlock()
+	justifiedBlock.Block.Slot = 2 * params.BeaconConfig().SlotsPerEpoch
+	blockRoot, err := block.Block.HashTreeRoot()
+	require.NoError(b, err, "Could not hash beacon block")
+	justifiedRoot, err := justifiedBlock.Block.HashTreeRoot()
+	require.NoError(b, err, "Could not get signing root for justified block")
+	slot := 3*params.BeaconConfig().SlotsPerEpoch + 1
+	justifiedCheckpoint := &ethpb.Checkpoint{
+		Epoch: 2,
+		Root:  justifiedRoot[:],
+	}
+	offset := int64(slot.Mul(params.BeaconConfig().SecondsPerSlot))
+	attesterServer := &Server{
+		SyncChecker:           &mockSync.Sync{IsSyncing: false},
+		OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+		TimeFetcher:           &mock.ChainService{Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second)},
+		CoreService: &core.Service{
+			AttestationCache: cache.NewAttestationDataCache(),
+			HeadFetcher:      &mock.ChainService{TargetRoot: targetRoot, Root: blockRoot[:]},
+			GenesisTimeFetcher: &mock.ChainService{
+				Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second),
+			},
+			OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+			FinalizedFetcher:      &mock.ChainService{CurrentJustifiedCheckPoint: justifiedCheckpoint},
+		},
+	}
+
+	req := &ethpb.AttestationDataRequest{
+		CommitteeIndex: 0,
+		Slot:           3*params.BeaconConfig().SlotsPerEpoch + 1,
+	}
+
+	for b.Loop() {
+		var wg sync.WaitGroup
+
+		for range 5000 {
+			wg.Go(func() {
+				_, err := attesterServer.GetAttestationData(b.Context(), req)
+				require.NoError(b, err, "Could not get attestation info at slot")
+			})
+		}
+		wg.Wait() // Wait for all goroutines to finish
+	}
+
+	b.Log("Elapsed time:", b.Elapsed())
+}
+
 func TestGetAttestationData_SyncNotReady(t *testing.T) {
-	as := &Server{
+	as := Server{
 		SyncChecker: &mockSync.Sync{IsSyncing: true},
 	}
-	_, err := as.GetAttestationData(context.Background(), &ethpb.AttestationDataRequest{})
+	_, err := as.GetAttestationData(t.Context(), &ethpb.AttestationDataRequest{})
 	assert.ErrorContains(t, "Syncing to latest head", err)
 }
 
@@ -178,11 +483,16 @@ func TestGetAttestationData_Optimistic(t *testing.T) {
 
 	as := &Server{
 		SyncChecker:           &mockSync.Sync{},
-		TimeFetcher:           &mock.ChainService{Genesis: time.Now()},
-		HeadFetcher:           &mock.ChainService{},
 		OptimisticModeFetcher: &mock.ChainService{Optimistic: true},
+		TimeFetcher:           &mock.ChainService{Genesis: time.Now()},
+		CoreService: &core.Service{
+			GenesisTimeFetcher:    &mock.ChainService{Genesis: time.Now()},
+			HeadFetcher:           &mock.ChainService{},
+			AttestationCache:      cache.NewAttestationDataCache(),
+			OptimisticModeFetcher: &mock.ChainService{Optimistic: true},
+		},
 	}
-	_, err := as.GetAttestationData(context.Background(), &ethpb.AttestationDataRequest{})
+	_, err := as.GetAttestationData(t.Context(), &ethpb.AttestationDataRequest{})
 	s, ok := status.FromError(err)
 	require.Equal(t, true, ok)
 	require.DeepEqual(t, codes.Unavailable, s.Code())
@@ -192,77 +502,33 @@ func TestGetAttestationData_Optimistic(t *testing.T) {
 	require.NoError(t, err)
 	as = &Server{
 		SyncChecker:           &mockSync.Sync{},
-		TimeFetcher:           &mock.ChainService{Genesis: time.Now()},
-		HeadFetcher:           &mock.ChainService{Optimistic: false, State: beaconState},
 		OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
-		AttestationCache:      cache.NewAttestationCache(),
+		TimeFetcher:           &mock.ChainService{Genesis: time.Now()},
+		CoreService: &core.Service{
+			AttestationCache:      cache.NewAttestationDataCache(),
+			GenesisTimeFetcher:    &mock.ChainService{Genesis: time.Now()},
+			HeadFetcher:           &mock.ChainService{Optimistic: false, State: beaconState},
+			FinalizedFetcher:      &mock.ChainService{CurrentJustifiedCheckPoint: &ethpb.Checkpoint{}},
+			OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+		},
 	}
-	_, err = as.GetAttestationData(context.Background(), &ethpb.AttestationDataRequest{})
+	_, err = as.GetAttestationData(t.Context(), &ethpb.AttestationDataRequest{})
 	require.NoError(t, err)
-}
-
-func TestAttestationDataSlot_handlesInProgressRequest(t *testing.T) {
-	s := &ethpb.BeaconState{Slot: 100}
-	state, err := state_native.InitializeFromProtoPhase0(s)
-	require.NoError(t, err)
-	ctx := context.Background()
-	chainService := &mock.ChainService{
-		Genesis: time.Now(),
-	}
-	slot := types.Slot(2)
-	offset := int64(slot.Mul(params.BeaconConfig().SecondsPerSlot))
-	server := &Server{
-		HeadFetcher:      &mock.ChainService{State: state},
-		AttestationCache: cache.NewAttestationCache(),
-		SyncChecker:      &mockSync.Sync{IsSyncing: false},
-		TimeFetcher:      &mock.ChainService{Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second)},
-		StateNotifier:    chainService.StateNotifier(),
-	}
-
-	req := &ethpb.AttestationDataRequest{
-		CommitteeIndex: 1,
-		Slot:           slot,
-	}
-
-	res := &ethpb.AttestationData{
-		CommitteeIndex: 1,
-		Target:         &ethpb.Checkpoint{Epoch: 55, Root: make([]byte, 32)},
-	}
-
-	require.NoError(t, server.AttestationCache.MarkInProgress(req))
-
-	var wg sync.WaitGroup
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		response, err := server.GetAttestationData(ctx, req)
-		require.NoError(t, err)
-		if !proto.Equal(res, response) {
-			t.Error("Expected  equal responses from cache")
-		}
-	}()
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-
-		assert.NoError(t, server.AttestationCache.Put(ctx, req, res))
-		assert.NoError(t, server.AttestationCache.MarkNotInProgress(req))
-	}()
-
-	wg.Wait()
 }
 
 func TestServer_GetAttestationData_InvalidRequestSlot(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 
 	slot := 3*params.BeaconConfig().SlotsPerEpoch + 1
 	offset := int64(slot.Mul(params.BeaconConfig().SecondsPerSlot))
 	attesterServer := &Server{
-		SyncChecker: &mockSync.Sync{IsSyncing: false},
-		HeadFetcher: &mock.ChainService{},
-		TimeFetcher: &mock.ChainService{Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second)},
+		SyncChecker:           &mockSync.Sync{IsSyncing: false},
+		OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+		TimeFetcher:           &mock.ChainService{Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second)},
+		CoreService: &core.Service{
+			GenesisTimeFetcher:    &mock.ChainService{Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second)},
+			OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+		},
 	}
 
 	req := &ethpb.AttestationDataRequest{
@@ -272,12 +538,8 @@ func TestServer_GetAttestationData_InvalidRequestSlot(t *testing.T) {
 	assert.ErrorContains(t, "invalid request", err)
 }
 
-func TestServer_GetAttestationData_HeadStateSlotGreaterThanRequestSlot(t *testing.T) {
-	// There exists a rare scenario where the validator may request an attestation for a slot less
-	// than the head state's slot. The Ethereum consensus spec constraints require the block root the
-	// attestation is referencing be less than or equal to the attestation data slot.
-	// See: https://github.com/prysmaticlabs/prysm/issues/5164
-	ctx := context.Background()
+func TestServer_GetAttestationData_RequestSlotIsDifferentThanCurrentSlot(t *testing.T) {
+	ctx := t.Context()
 	db := dbutil.SetupDB(t)
 
 	slot := 3*params.BeaconConfig().SlotsPerEpoch + 1
@@ -296,78 +558,35 @@ func TestServer_GetAttestationData_HeadStateSlotGreaterThanRequestSlot(t *testin
 	util.SaveBlock(t, ctx, db, block2)
 	justifiedRoot, err := justifiedBlock.Block.HashTreeRoot()
 	require.NoError(t, err, "Could not get signing root for justified block")
-	targetRoot, err := targetBlock.Block.HashTreeRoot()
-	require.NoError(t, err, "Could not get signing root for target block")
-
-	beaconState, err := util.NewBeaconState()
-	require.NoError(t, err)
-	require.NoError(t, beaconState.SetSlot(slot))
-	offset := int64(slot.Mul(params.BeaconConfig().SecondsPerSlot))
-	require.NoError(t, beaconState.SetGenesisTime(uint64(time.Now().Unix()-offset)))
-	err = beaconState.SetLatestBlockHeader(util.HydrateBeaconHeader(&ethpb.BeaconBlockHeader{
-		ParentRoot: blockRoot2[:],
-	}))
-	require.NoError(t, err)
-	err = beaconState.SetCurrentJustifiedCheckpoint(&ethpb.Checkpoint{
+	justifiedCheckpoint := &ethpb.Checkpoint{
 		Epoch: 2,
 		Root:  justifiedRoot[:],
-	})
-	require.NoError(t, err)
-	blockRoots := beaconState.BlockRoots()
-	blockRoots[1] = blockRoot[:]
-	blockRoots[1*params.BeaconConfig().SlotsPerEpoch] = targetRoot[:]
-	blockRoots[2*params.BeaconConfig().SlotsPerEpoch] = justifiedRoot[:]
-	blockRoots[3*params.BeaconConfig().SlotsPerEpoch] = blockRoot2[:]
-	require.NoError(t, beaconState.SetBlockRoots(blockRoots))
-
-	beaconstate := beaconState.Copy()
-	require.NoError(t, beaconstate.SetSlot(beaconstate.Slot()-1))
-	require.NoError(t, db.SaveState(ctx, beaconstate, blockRoot2))
-	chainService := &mock.ChainService{
-		Genesis: time.Now(),
 	}
-	offset = int64(slot.Mul(params.BeaconConfig().SecondsPerSlot))
+	offset := int64(slot.Mul(params.BeaconConfig().SecondsPerSlot))
 	attesterServer := &Server{
-		P2P:                 &mockp2p.MockBroadcaster{},
-		SyncChecker:         &mockSync.Sync{IsSyncing: false},
-		AttestationCache:    cache.NewAttestationCache(),
-		HeadFetcher:         &mock.ChainService{State: beaconState, Root: blockRoot[:]},
-		FinalizationFetcher: &mock.ChainService{CurrentJustifiedCheckPoint: beaconState.CurrentJustifiedCheckpoint()},
-		TimeFetcher:         &mock.ChainService{Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second)},
-		StateNotifier:       chainService.StateNotifier(),
-		StateGen:            stategen.New(db, doublylinkedtree.New()),
+		SyncChecker:           &mockSync.Sync{IsSyncing: false},
+		OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+		TimeFetcher:           &mock.ChainService{Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second)},
+		CoreService: &core.Service{
+			HeadFetcher:           &mock.ChainService{TargetRoot: blockRoot2, Root: blockRoot[:]},
+			GenesisTimeFetcher:    &mock.ChainService{Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second)},
+			StateGen:              stategen.New(db, doublylinkedtree.New()),
+			FinalizedFetcher:      &mock.ChainService{CurrentJustifiedCheckPoint: justifiedCheckpoint},
+			OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+		},
 	}
-	require.NoError(t, db.SaveState(ctx, beaconState, blockRoot))
 	util.SaveBlock(t, ctx, db, block)
-	require.NoError(t, db.SaveHeadBlockRoot(ctx, blockRoot))
 
 	req := &ethpb.AttestationDataRequest{
 		CommitteeIndex: 0,
 		Slot:           slot - 1,
 	}
-	res, err := attesterServer.GetAttestationData(ctx, req)
-	require.NoError(t, err, "Could not get attestation info at slot")
-
-	expectedInfo := &ethpb.AttestationData{
-		Slot:            slot - 1,
-		BeaconBlockRoot: blockRoot2[:],
-		Source: &ethpb.Checkpoint{
-			Epoch: 2,
-			Root:  justifiedRoot[:],
-		},
-		Target: &ethpb.Checkpoint{
-			Epoch: 3,
-			Root:  blockRoot2[:],
-		},
-	}
-
-	if !proto.Equal(res, expectedInfo) {
-		t.Errorf("Expected attestation info to match, received %v, wanted %v", res, expectedInfo)
-	}
+	_, err = attesterServer.GetAttestationData(ctx, req)
+	require.ErrorContains(t, "invalid request: slot 24 is not the current slot 25", err)
 }
 
 func TestGetAttestationData_SucceedsInFirstEpoch(t *testing.T) {
-	slot := types.Slot(5)
+	slot := primitives.Slot(5)
 	block := util.NewBeaconBlock()
 	block.Block.Slot = slot
 	targetBlock := util.NewBeaconBlock()
@@ -384,39 +603,33 @@ func TestGetAttestationData_SucceedsInFirstEpoch(t *testing.T) {
 	beaconState, err := util.NewBeaconState()
 	require.NoError(t, err)
 	require.NoError(t, beaconState.SetSlot(slot))
-	err = beaconState.SetCurrentJustifiedCheckpoint(&ethpb.Checkpoint{
+	justifiedCheckpoint := &ethpb.Checkpoint{
 		Epoch: 0,
 		Root:  justifiedRoot[:],
-	})
-	require.NoError(t, err)
-	blockRoots := beaconState.BlockRoots()
-	blockRoots[1] = blockRoot[:]
-	blockRoots[1*params.BeaconConfig().SlotsPerEpoch] = targetRoot[:]
-	blockRoots[2*params.BeaconConfig().SlotsPerEpoch] = justifiedRoot[:]
-	require.NoError(t, beaconState.SetBlockRoots(blockRoots))
-	chainService := &mock.ChainService{
-		Genesis: time.Now(),
 	}
+	require.NoError(t, beaconState.SetCurrentJustifiedCheckpoint(justifiedCheckpoint))
+
 	offset := int64(slot.Mul(params.BeaconConfig().SecondsPerSlot))
 	attesterServer := &Server{
-		P2P:              &mockp2p.MockBroadcaster{},
-		SyncChecker:      &mockSync.Sync{IsSyncing: false},
-		AttestationCache: cache.NewAttestationCache(),
-		HeadFetcher: &mock.ChainService{
-			State: beaconState, Root: blockRoot[:],
+		SyncChecker:           &mockSync.Sync{IsSyncing: false},
+		OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+		TimeFetcher:           &mock.ChainService{Genesis: prysmTime.Now().Add(time.Duration(-1*offset) * time.Second)},
+		CoreService: &core.Service{
+			AttestationCache: cache.NewAttestationDataCache(),
+			HeadFetcher: &mock.ChainService{
+				TargetRoot: targetRoot, Root: blockRoot[:], State: beaconState,
+			},
+			GenesisTimeFetcher:    &mock.ChainService{Genesis: prysmTime.Now().Add(time.Duration(-1*offset) * time.Second)},
+			FinalizedFetcher:      &mock.ChainService{CurrentJustifiedCheckPoint: justifiedCheckpoint},
+			OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
 		},
-		FinalizationFetcher: &mock.ChainService{
-			CurrentJustifiedCheckPoint: beaconState.CurrentJustifiedCheckpoint(),
-		},
-		TimeFetcher:   &mock.ChainService{Genesis: prysmTime.Now().Add(time.Duration(-1*offset) * time.Second)},
-		StateNotifier: chainService.StateNotifier(),
 	}
 
 	req := &ethpb.AttestationDataRequest{
 		CommitteeIndex: 0,
 		Slot:           5,
 	}
-	res, err := attesterServer.GetAttestationData(context.Background(), req)
+	res, err := attesterServer.GetAttestationData(t.Context(), req)
 	require.NoError(t, err, "Could not get attestation info at slot")
 
 	expectedInfo := &ethpb.AttestationData{
@@ -428,7 +641,7 @@ func TestGetAttestationData_SucceedsInFirstEpoch(t *testing.T) {
 		},
 		Target: &ethpb.Checkpoint{
 			Epoch: 0,
-			Root:  blockRoot[:],
+			Root:  targetRoot[:],
 		},
 	}
 
@@ -437,55 +650,285 @@ func TestGetAttestationData_SucceedsInFirstEpoch(t *testing.T) {
 	}
 }
 
-func TestServer_SubscribeCommitteeSubnets_NoSlots(t *testing.T) {
+func TestGetAttestationData_CommitteeIndexIsZeroPostElectra(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	cfg := params.BeaconConfig().Copy()
+	cfg.ElectraForkEpoch = 0
+	params.OverrideBeaconConfig(cfg)
+
+	block := util.NewBeaconBlock()
+	block.Block.Slot = 3*params.BeaconConfig().SlotsPerEpoch + 1
+	targetBlock := util.NewBeaconBlock()
+	targetBlock.Block.Slot = params.BeaconConfig().SlotsPerEpoch
+	targetRoot, err := targetBlock.Block.HashTreeRoot()
+	require.NoError(t, err)
+
+	justifiedBlock := util.NewBeaconBlock()
+	justifiedBlock.Block.Slot = 2 * params.BeaconConfig().SlotsPerEpoch
+	blockRoot, err := block.Block.HashTreeRoot()
+	require.NoError(t, err)
+	justifiedRoot, err := justifiedBlock.Block.HashTreeRoot()
+	require.NoError(t, err)
+	slot := 3*params.BeaconConfig().SlotsPerEpoch + 1
+	beaconState, err := util.NewBeaconState()
+	require.NoError(t, err)
+	require.NoError(t, beaconState.SetSlot(slot))
+	justifiedCheckpoint := &ethpb.Checkpoint{
+		Epoch: 2,
+		Root:  justifiedRoot[:],
+	}
+	require.NoError(t, beaconState.SetCurrentJustifiedCheckpoint(justifiedCheckpoint))
+	offset := int64(slot.Mul(params.BeaconConfig().SecondsPerSlot))
 	attesterServer := &Server{
-		HeadFetcher:       &mock.ChainService{},
-		P2P:               &mockp2p.MockBroadcaster{},
-		AttestationCache:  cache.NewAttestationCache(),
-		AttPool:           attestations.NewPool(),
-		OperationNotifier: (&mock.ChainService{}).OperationNotifier(),
+		SyncChecker:           &mockSync.Sync{IsSyncing: false},
+		OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+		TimeFetcher:           &mock.ChainService{Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second)},
+		CoreService: &core.Service{
+			HeadFetcher: &mock.ChainService{TargetRoot: targetRoot, Root: blockRoot[:], State: beaconState},
+			GenesisTimeFetcher: &mock.ChainService{
+				Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second),
+			},
+			FinalizedFetcher:      &mock.ChainService{CurrentJustifiedCheckPoint: justifiedCheckpoint},
+			AttestationCache:      cache.NewAttestationDataCache(),
+			OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+		},
 	}
 
-	_, err := attesterServer.SubscribeCommitteeSubnets(context.Background(), &ethpb.CommitteeSubnetsSubscribeRequest{
-		Slots:        nil,
-		CommitteeIds: nil,
-		IsAggregator: nil,
-	})
-	assert.ErrorContains(t, "no attester slots provided", err)
+	req := &ethpb.AttestationDataRequest{
+		CommitteeIndex: 123, // set non-zero committee index
+		Slot:           3*params.BeaconConfig().SlotsPerEpoch + 1,
+	}
+	res, err := attesterServer.GetAttestationData(t.Context(), req)
+	require.NoError(t, err)
+
+	expected := &ethpb.AttestationData{
+		Slot:            3*params.BeaconConfig().SlotsPerEpoch + 1,
+		CommitteeIndex:  0,
+		BeaconBlockRoot: blockRoot[:],
+		Source: &ethpb.Checkpoint{
+			Epoch: 2,
+			Root:  justifiedRoot[:],
+		},
+		Target: &ethpb.Checkpoint{
+			Epoch: 3,
+			Root:  targetRoot[:],
+		},
+	}
+
+	assert.DeepEqual(t, expected, res)
 }
 
-func TestServer_SubscribeCommitteeSubnets_DifferentLengthSlots(t *testing.T) {
-	// fixed seed
-	s := rand.NewSource(10)
-	randGen := rand.New(s)
+func TestGetAttestationData_CommitteeIndexGloas(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	cfg := params.BeaconConfig().Copy()
+	cfg.ElectraForkEpoch = 0
+	cfg.GloasForkEpoch = 0
+	params.OverrideBeaconConfig(cfg)
+
+	block := util.NewBeaconBlock()
+	block.Block.Slot = 3*params.BeaconConfig().SlotsPerEpoch + 1
+	targetBlock := util.NewBeaconBlock()
+	targetBlock.Block.Slot = params.BeaconConfig().SlotsPerEpoch
+	targetRoot, err := targetBlock.Block.HashTreeRoot()
+	require.NoError(t, err)
+
+	justifiedBlock := util.NewBeaconBlock()
+	justifiedBlock.Block.Slot = 2 * params.BeaconConfig().SlotsPerEpoch
+	blockRoot, err := block.Block.HashTreeRoot()
+	require.NoError(t, err)
+	justifiedRoot, err := justifiedBlock.Block.HashTreeRoot()
+	require.NoError(t, err)
+	slot := 3*params.BeaconConfig().SlotsPerEpoch + 1
+	beaconState, err := util.NewBeaconState()
+	require.NoError(t, err)
+	require.NoError(t, beaconState.SetSlot(slot))
+	justifiedCheckpoint := &ethpb.Checkpoint{
+		Epoch: 2,
+		Root:  justifiedRoot[:],
+	}
+	require.NoError(t, beaconState.SetCurrentJustifiedCheckpoint(justifiedCheckpoint))
+	offset := int64(slot.Mul(params.BeaconConfig().SecondsPerSlot))
+
+	t.Run("full payload returns index 1", func(t *testing.T) {
+		headSlot := slot
+		attesterServer := &Server{
+			SyncChecker:           &mockSync.Sync{IsSyncing: false},
+			OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+			TimeFetcher:           &mock.ChainService{Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second)},
+			CoreService: &core.Service{
+				HeadFetcher: &mock.ChainService{
+					TargetRoot:         targetRoot,
+					Root:               blockRoot[:],
+					State:              beaconState,
+					MockHeadSlot:       &headSlot,
+					MockCanonicalRoots: map[primitives.Slot][32]byte{slot: blockRoot},
+					MockCanonicalFull:  map[primitives.Slot]bool{slot: true},
+				},
+				GenesisTimeFetcher: &mock.ChainService{
+					Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second),
+				},
+				FinalizedFetcher:      &mock.ChainService{CurrentJustifiedCheckPoint: justifiedCheckpoint},
+				AttestationCache:      cache.NewAttestationDataCache(),
+				OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+			},
+		}
+		res, err := attesterServer.GetAttestationData(t.Context(), &ethpb.AttestationDataRequest{
+			CommitteeIndex: 123,
+			Slot:           slot,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, primitives.CommitteeIndex(1), res.CommitteeIndex)
+	})
+
+	t.Run("no full payload returns index 0", func(t *testing.T) {
+		headSlot := slot
+		attesterServer := &Server{
+			SyncChecker:           &mockSync.Sync{IsSyncing: false},
+			OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+			TimeFetcher:           &mock.ChainService{Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second)},
+			CoreService: &core.Service{
+				HeadFetcher: &mock.ChainService{
+					TargetRoot:         targetRoot,
+					Root:               blockRoot[:],
+					State:              beaconState,
+					MockHeadSlot:       &headSlot,
+					MockCanonicalRoots: map[primitives.Slot][32]byte{slot: blockRoot},
+				},
+				GenesisTimeFetcher: &mock.ChainService{
+					Genesis: time.Now().Add(time.Duration(-1*offset) * time.Second),
+				},
+				FinalizedFetcher:      &mock.ChainService{CurrentJustifiedCheckPoint: justifiedCheckpoint},
+				AttestationCache:      cache.NewAttestationDataCache(),
+				OptimisticModeFetcher: &mock.ChainService{Optimistic: false},
+			},
+		}
+		res, err := attesterServer.GetAttestationData(t.Context(), &ethpb.AttestationDataRequest{
+			CommitteeIndex: 123,
+			Slot:           slot,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, primitives.CommitteeIndex(0), res.CommitteeIndex)
+	})
+}
+
+func TestServer_SubscribeCommitteeSubnets_InvalidRequest(t *testing.T) {
+	tests := []struct {
+		name string
+		req  *ethpb.CommitteeSubnetsSubscribeRequest
+		err  string
+	}{
+		{
+			name: "no slots provided",
+			req:  &ethpb.CommitteeSubnetsSubscribeRequest{},
+			err:  "no attester slots provided",
+		},
+		{
+			name: "fields not the same length",
+			req: &ethpb.CommitteeSubnetsSubscribeRequest{
+				Slots:        []primitives.Slot{1, 2},
+				CommitteeIds: []primitives.CommitteeIndex{0},
+				IsAggregator: []bool{false},
+			},
+			err: "request fields are not the same length",
+		},
+		{
+			name: "validator_indices length does not match slots",
+			req: &ethpb.CommitteeSubnetsSubscribeRequest{
+				Slots:            []primitives.Slot{1, 2},
+				CommitteeIds:     []primitives.CommitteeIndex{0, 0},
+				IsAggregator:     []bool{false, false},
+				ValidatorIndices: []primitives.ValidatorIndex{7},
+			},
+			err: "validator_indices length must match slots length when provided",
+		},
+		{
+			name: "committees_at_slot length does not match slots",
+			req: &ethpb.CommitteeSubnetsSubscribeRequest{
+				Slots:            []primitives.Slot{1, 2},
+				CommitteeIds:     []primitives.CommitteeIndex{0, 0},
+				IsAggregator:     []bool{false, false},
+				CommitteesAtSlot: []uint64{1},
+			},
+			err: "committees_at_slot length must match slots length when provided",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			attesterServer := &Server{
+				HeadFetcher:               &mock.ChainService{},
+				P2P:                       &mockp2p.MockBroadcaster{},
+				AttPool:                   attestations.NewPool(),
+				OperationNotifier:         (&mock.ChainService{}).OperationNotifier(),
+				SubscribedValidatorsCache: cache.NewSubscribedValidatorsCache(),
+			}
+			_, err := attesterServer.SubscribeCommitteeSubnets(t.Context(), tt.req)
+			assert.ErrorContains(t, tt.err, err)
+			assert.Equal(t, false, attesterServer.SubscribedValidatorsCache.Has(7))
+		})
+	}
+}
+
+func TestServer_SubscribeCommitteeSubnets_TracksValidatorIndices(t *testing.T) {
+	validators := make([]*ethpb.Validator, 64)
+	for i := range validators {
+		validators[i] = &ethpb.Validator{
+			ExitEpoch:        params.BeaconConfig().FarFutureEpoch,
+			EffectiveBalance: params.BeaconConfig().MaxEffectiveBalance,
+		}
+	}
+	state, err := util.NewBeaconState()
+	require.NoError(t, err)
+	require.NoError(t, state.SetValidators(validators))
 
 	attesterServer := &Server{
-		HeadFetcher:       &mock.ChainService{},
-		P2P:               &mockp2p.MockBroadcaster{},
-		AttestationCache:  cache.NewAttestationCache(),
-		AttPool:           attestations.NewPool(),
-		OperationNotifier: (&mock.ChainService{}).OperationNotifier(),
+		HeadFetcher:               &mock.ChainService{State: state},
+		P2P:                       &mockp2p.MockBroadcaster{},
+		AttPool:                   attestations.NewPool(),
+		OperationNotifier:         (&mock.ChainService{}).OperationNotifier(),
+		SubscribedValidatorsCache: cache.NewSubscribedValidatorsCache(),
 	}
 
-	var ss []types.Slot
-	var comIdxs []types.CommitteeIndex
-	var isAggregator []bool
-
-	for i := types.Slot(100); i < 200; i++ {
-		ss = append(ss, i)
-		comIdxs = append(comIdxs, types.CommitteeIndex(randGen.Int63n(64)))
-		boolVal := randGen.Uint64()%2 == 0
-		isAggregator = append(isAggregator, boolVal)
-	}
-
-	ss = append(ss, 321)
-
-	_, err := attesterServer.SubscribeCommitteeSubnets(context.Background(), &ethpb.CommitteeSubnetsSubscribeRequest{
-		Slots:        ss,
-		CommitteeIds: comIdxs,
-		IsAggregator: isAggregator,
+	_, err = attesterServer.SubscribeCommitteeSubnets(t.Context(), &ethpb.CommitteeSubnetsSubscribeRequest{
+		Slots:            []primitives.Slot{9000, 9001},
+		CommitteeIds:     []primitives.CommitteeIndex{0, 1},
+		IsAggregator:     []bool{false, true},
+		ValidatorIndices: []primitives.ValidatorIndex{3, 11},
 	})
-	assert.ErrorContains(t, "request fields are not the same length", err)
+	require.NoError(t, err)
+	assert.Equal(t, true, attesterServer.SubscribedValidatorsCache.Has(3))
+	assert.Equal(t, true, attesterServer.SubscribedValidatorsCache.Has(11))
+}
+
+func TestServer_SubscribeCommitteeSubnets_RejectsUnknownValidator(t *testing.T) {
+	validators := make([]*ethpb.Validator, 64)
+	for i := range validators {
+		validators[i] = &ethpb.Validator{
+			ExitEpoch:        params.BeaconConfig().FarFutureEpoch,
+			EffectiveBalance: params.BeaconConfig().MaxEffectiveBalance,
+		}
+	}
+	state, err := util.NewBeaconState()
+	require.NoError(t, err)
+	require.NoError(t, state.SetValidators(validators))
+
+	attesterServer := &Server{
+		HeadFetcher:               &mock.ChainService{State: state},
+		P2P:                       &mockp2p.MockBroadcaster{},
+		AttPool:                   attestations.NewPool(),
+		OperationNotifier:         (&mock.ChainService{}).OperationNotifier(),
+		SubscribedValidatorsCache: cache.NewSubscribedValidatorsCache(),
+	}
+	// Index 100 is out of bounds for the 64-validator head state.
+	_, err = attesterServer.SubscribeCommitteeSubnets(t.Context(), &ethpb.CommitteeSubnetsSubscribeRequest{
+		Slots:            []primitives.Slot{1, 2},
+		CommitteeIds:     []primitives.CommitteeIndex{0, 0},
+		IsAggregator:     []bool{false, false},
+		ValidatorIndices: []primitives.ValidatorIndex{3, 100},
+	})
+	require.ErrorContains(t, "validator index 100 does not exist", err)
+	assert.Equal(t, false, attesterServer.SubscribedValidatorsCache.Has(100))
+	// The valid index preceding the out-of-bounds one must not survive either.
+	assert.Equal(t, false, attesterServer.SubscribedValidatorsCache.Has(3))
 }
 
 func TestServer_SubscribeCommitteeSubnets_MultipleSlots(t *testing.T) {
@@ -494,7 +937,7 @@ func TestServer_SubscribeCommitteeSubnets_MultipleSlots(t *testing.T) {
 	randGen := rand.New(s)
 
 	validators := make([]*ethpb.Validator, 64)
-	for i := 0; i < len(validators); i++ {
+	for i := range validators {
 		validators[i] = &ethpb.Validator{
 			ExitEpoch:        params.BeaconConfig().FarFutureEpoch,
 			EffectiveBalance: params.BeaconConfig().MaxEffectiveBalance,
@@ -508,29 +951,28 @@ func TestServer_SubscribeCommitteeSubnets_MultipleSlots(t *testing.T) {
 	attesterServer := &Server{
 		HeadFetcher:       &mock.ChainService{State: state},
 		P2P:               &mockp2p.MockBroadcaster{},
-		AttestationCache:  cache.NewAttestationCache(),
 		AttPool:           attestations.NewPool(),
 		OperationNotifier: (&mock.ChainService{}).OperationNotifier(),
 	}
 
-	var ss []types.Slot
-	var comIdxs []types.CommitteeIndex
+	var ss []primitives.Slot
+	var comIdxs []primitives.CommitteeIndex
 	var isAggregator []bool
 
-	for i := types.Slot(100); i < 200; i++ {
+	for i := primitives.Slot(100); i < 200; i++ {
 		ss = append(ss, i)
-		comIdxs = append(comIdxs, types.CommitteeIndex(randGen.Int63n(64)))
+		comIdxs = append(comIdxs, primitives.CommitteeIndex(randGen.Int63n(64)))
 		boolVal := randGen.Uint64()%2 == 0
 		isAggregator = append(isAggregator, boolVal)
 	}
 
-	_, err = attesterServer.SubscribeCommitteeSubnets(context.Background(), &ethpb.CommitteeSubnetsSubscribeRequest{
+	_, err = attesterServer.SubscribeCommitteeSubnets(t.Context(), &ethpb.CommitteeSubnetsSubscribeRequest{
 		Slots:        ss,
 		CommitteeIds: comIdxs,
 		IsAggregator: isAggregator,
 	})
 	require.NoError(t, err)
-	for i := types.Slot(100); i < 200; i++ {
+	for i := primitives.Slot(100); i < 200; i++ {
 		subnets := cache.SubnetIDs.GetAttesterSubnetIDs(i)
 		assert.Equal(t, 1, len(subnets))
 		if isAggregator[i-100] {

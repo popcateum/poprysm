@@ -4,16 +4,36 @@ package blst
 
 import (
 	"fmt"
+	"sync"
 
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls/common"
 	"github.com/pkg/errors"
-	lruwrpr "github.com/prysmaticlabs/prysm/v3/cache/lru"
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls/common"
 )
 
-var maxKeys = 1000000
-var pubkeyCache = lruwrpr.New(maxKeys)
+var pubkeyCache = &pubkeyCacheMap{
+	items: make(map[[fieldparams.BLSPubkeyLength]byte]common.PublicKey),
+}
+
+type pubkeyCacheMap struct {
+	mu    sync.RWMutex
+	items map[[fieldparams.BLSPubkeyLength]byte]common.PublicKey
+}
+
+func (c *pubkeyCacheMap) pubkey(key [fieldparams.BLSPubkeyLength]byte) (common.PublicKey, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	v, ok := c.items[key]
+	return v, ok
+}
+
+func (c *pubkeyCacheMap) setPubkey(key [fieldparams.BLSPubkeyLength]byte, value common.PublicKey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.items[key] = value
+}
 
 // PublicKey used in the BLS signature scheme.
 type PublicKey struct {
@@ -22,12 +42,19 @@ type PublicKey struct {
 
 // PublicKeyFromBytes creates a BLS public key from a  BigEndian byte slice.
 func PublicKeyFromBytes(pubKey []byte) (common.PublicKey, error) {
-	if len(pubKey) != params.BeaconConfig().BLSPubkeyLength {
-		return nil, fmt.Errorf("public key must be %d bytes", params.BeaconConfig().BLSPubkeyLength)
+	return publicKeyFromBytes(pubKey, true)
+}
+
+func publicKeyFromBytes(pubKey []byte, cacheCopy bool) (common.PublicKey, error) {
+	if len(pubKey) != fieldparams.BLSPubkeyLength {
+		return nil, fmt.Errorf("public key must be %d bytes", fieldparams.BLSPubkeyLength)
 	}
 	newKey := (*[fieldparams.BLSPubkeyLength]byte)(pubKey)
-	if cv, ok := pubkeyCache.Get(*newKey); ok {
-		return cv.(*PublicKey).Copy(), nil
+	if cv, ok := pubkeyCache.pubkey(*newKey); ok {
+		if cacheCopy {
+			return cv.Copy(), nil
+		}
+		return cv, nil
 	}
 	// Subgroup check NOT done when decompressing pubkey.
 	p := new(blstPublicKey).Uncompress(pubKey)
@@ -41,8 +68,7 @@ func PublicKeyFromBytes(pubKey []byte) (common.PublicKey, error) {
 	}
 	pubKeyObj := &PublicKey{p: p}
 	copiedKey := pubKeyObj.Copy()
-	cacheKey := *newKey
-	pubkeyCache.Add(cacheKey, copiedKey)
+	pubkeyCache.setPubkey(*newKey, copiedKey)
 	return pubKeyObj, nil
 }
 
@@ -54,7 +80,7 @@ func AggregatePublicKeys(pubs [][]byte) (common.PublicKey, error) {
 	agg := new(blstAggregatePublicKey)
 	mulP1 := make([]*blstPublicKey, 0, len(pubs))
 	for _, pubkey := range pubs {
-		pubKeyObj, err := PublicKeyFromBytes(pubkey)
+		pubKeyObj, err := publicKeyFromBytes(pubkey, false)
 		if err != nil {
 			return nil, err
 		}
@@ -92,7 +118,6 @@ func (p *PublicKey) Equals(p2 common.PublicKey) bool {
 
 // Aggregate two public keys.
 func (p *PublicKey) Aggregate(p2 common.PublicKey) common.PublicKey {
-
 	agg := new(blstAggregatePublicKey)
 	// No group check here since it is checked at decompression time
 	agg.Add(p.p, false)
@@ -114,4 +139,12 @@ func AggregateMultiplePubkeys(pubkeys []common.PublicKey) common.PublicKey {
 	// and take advantage of multi-threading.
 	agg.Aggregate(mulP1, false)
 	return &PublicKey{p: agg.ToAffine()}
+}
+
+// SubtractPublicKey returns p - sub as a new key. It undoes the aggregation of sub into p.
+func SubtractPublicKey(p, sub common.PublicKey) common.PublicKey {
+	var acc blstPoint
+	acc.FromAffine(p.(*PublicKey).p)
+	acc.SubAssign(sub.(*PublicKey).p)
+	return &PublicKey{p: acc.ToAffine()}
 }

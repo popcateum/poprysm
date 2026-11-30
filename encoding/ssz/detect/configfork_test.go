@@ -1,28 +1,25 @@
 package detect
 
 import (
-	"context"
 	"fmt"
-	"math"
 	"testing"
 
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/state"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/blocks"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/interfaces"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	"github.com/prysmaticlabs/prysm/v3/runtime/version"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
-	"github.com/prysmaticlabs/prysm/v3/time/slots"
-
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/blocks"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/interfaces"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/runtime/version"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
+	"github.com/OffchainLabs/prysm/v7/time/slots"
 )
 
 func TestSlotFromBlock(t *testing.T) {
 	b := util.NewBeaconBlock()
-	var slot types.Slot = 3
+	var slot primitives.Slot = 3
 	b.Block.Slot = slot
 	bb, err := b.MarshalSSZ()
 	require.NoError(t, err)
@@ -48,20 +45,25 @@ func TestSlotFromBlock(t *testing.T) {
 }
 
 func TestByState(t *testing.T) {
-	undo, err := hackBellatrixMaxuint()
-	require.NoError(t, err)
-	defer func() {
-		require.NoError(t, undo())
-	}()
+	defer util.HackForksMaxuint(t, []int{version.Electra, version.Fulu})()
+
 	bc := params.BeaconConfig()
 	altairSlot, err := slots.EpochStart(bc.AltairForkEpoch)
 	require.NoError(t, err)
 	bellaSlot, err := slots.EpochStart(bc.BellatrixForkEpoch)
 	require.NoError(t, err)
+	capellaSlot, err := slots.EpochStart(bc.CapellaForkEpoch)
+	require.NoError(t, err)
+	denebSlot, err := slots.EpochStart(bc.DenebForkEpoch)
+	require.NoError(t, err)
+	electraSlot, err := slots.EpochStart(bc.ElectraForkEpoch)
+	require.NoError(t, err)
+	fuluSlot, err := slots.EpochStart(bc.FuluForkEpoch)
+	require.NoError(t, err)
 	cases := []struct {
 		name        string
 		version     int
-		slot        types.Slot
+		slot        primitives.Slot
 		forkversion [4]byte
 	}{
 		{
@@ -82,15 +84,37 @@ func TestByState(t *testing.T) {
 			slot:        bellaSlot,
 			forkversion: bytesutil.ToBytes4(bc.BellatrixForkVersion),
 		},
+		{
+			name:        "capella",
+			version:     version.Capella,
+			slot:        capellaSlot,
+			forkversion: bytesutil.ToBytes4(bc.CapellaForkVersion),
+		},
+		{
+			name:        "deneb",
+			version:     version.Deneb,
+			slot:        denebSlot,
+			forkversion: bytesutil.ToBytes4(bc.DenebForkVersion),
+		},
+		{
+			name:        "electra",
+			version:     version.Electra,
+			slot:        electraSlot,
+			forkversion: bytesutil.ToBytes4(bc.ElectraForkVersion),
+		},
+		{
+			name:        "fulu",
+			version:     version.Fulu,
+			slot:        fuluSlot,
+			forkversion: bytesutil.ToBytes4(bc.FuluForkVersion),
+		},
 	}
 	for _, c := range cases {
 		st, err := stateForVersion(c.version)
 		require.NoError(t, err)
-		require.NoError(t, st.SetFork(&ethpb.Fork{
-			PreviousVersion: make([]byte, 4),
-			CurrentVersion:  c.forkversion[:],
-			Epoch:           0,
-		}))
+		fork, err := params.Fork(slots.ToEpoch(c.slot))
+		require.NoError(t, err)
+		require.NoError(t, st.SetFork(fork))
 		require.NoError(t, st.SetSlot(c.slot))
 		m, err := st.MarshalSSZ()
 		require.NoError(t, err)
@@ -112,26 +136,38 @@ func stateForVersion(v int) (state.BeaconState, error) {
 		return util.NewBeaconStateBellatrix()
 	case version.Capella:
 		return util.NewBeaconStateCapella()
+	case version.Deneb:
+		return util.NewBeaconStateDeneb()
+	case version.Electra:
+		return util.NewBeaconStateElectra()
+	case version.Fulu:
+		return util.NewBeaconStateFulu()
 	default:
 		return nil, fmt.Errorf("unrecognized version %d", v)
 	}
 }
 
 func TestUnmarshalState(t *testing.T) {
-	ctx := context.Background()
-	undo, err := hackBellatrixMaxuint()
-	require.NoError(t, err)
-	defer func() {
-		require.NoError(t, undo())
-	}()
+	ctx := t.Context()
+	defer util.HackForksMaxuint(t, []int{version.Electra, version.Fulu})()
+
 	bc := params.BeaconConfig()
 	altairSlot, err := slots.EpochStart(bc.AltairForkEpoch)
+	require.NoError(t, err)
 	bellaSlot, err := slots.EpochStart(bc.BellatrixForkEpoch)
+	require.NoError(t, err)
+	capellaSlot, err := slots.EpochStart(bc.CapellaForkEpoch)
+	require.NoError(t, err)
+	denebSlot, err := slots.EpochStart(bc.DenebForkEpoch)
+	require.NoError(t, err)
+	electraSlot, err := slots.EpochStart(bc.ElectraForkEpoch)
+	require.NoError(t, err)
+	fuluSlot, err := slots.EpochStart(bc.FuluForkEpoch)
 	require.NoError(t, err)
 	cases := []struct {
 		name        string
 		version     int
-		slot        types.Slot
+		slot        primitives.Slot
 		forkversion [4]byte
 	}{
 		{
@@ -151,6 +187,30 @@ func TestUnmarshalState(t *testing.T) {
 			version:     version.Bellatrix,
 			slot:        bellaSlot,
 			forkversion: bytesutil.ToBytes4(bc.BellatrixForkVersion),
+		},
+		{
+			name:        "capella",
+			version:     version.Capella,
+			slot:        capellaSlot,
+			forkversion: bytesutil.ToBytes4(bc.CapellaForkVersion),
+		},
+		{
+			name:        "deneb",
+			version:     version.Deneb,
+			slot:        denebSlot,
+			forkversion: bytesutil.ToBytes4(bc.DenebForkVersion),
+		},
+		{
+			name:        "electra",
+			version:     version.Electra,
+			slot:        electraSlot,
+			forkversion: bytesutil.ToBytes4(bc.ElectraForkVersion),
+		},
+		{
+			name:        "fulu",
+			version:     version.Fulu,
+			slot:        fuluSlot,
+			forkversion: bytesutil.ToBytes4(bc.FuluForkVersion),
 		},
 	}
 	for _, c := range cases {
@@ -176,35 +236,138 @@ func TestUnmarshalState(t *testing.T) {
 	}
 }
 
-func hackBellatrixMaxuint() (func() error, error) {
-	// We monkey patch the config to use a smaller value for the bellatrix fork epoch.
-	// Upstream configs use MaxUint64, which leads to a multiplication overflow when converting epoch->slot.
-	// Unfortunately we have unit tests that assert our config matches the upstream config, so we have to choose between
-	// breaking conformance, adding a special case to the conformance unit test, or patch it here.
-	bc := params.MainnetConfig().Copy()
-	bc.BellatrixForkEpoch = math.MaxUint32
-	undo, err := params.SetActiveWithUndo(bc)
-	return undo, err
+func TestDetectAndUnmarshalBlock(t *testing.T) {
+	defer util.HackForksMaxuint(t, []int{version.Electra, version.Fulu})()
+
+	altairS, err := slots.EpochStart(params.BeaconConfig().AltairForkEpoch)
+	require.NoError(t, err)
+	bellaS, err := slots.EpochStart(params.BeaconConfig().BellatrixForkEpoch)
+	require.NoError(t, err)
+	capellaS, err := slots.EpochStart(params.BeaconConfig().CapellaForkEpoch)
+	require.NoError(t, err)
+	denebS, err := slots.EpochStart(params.BeaconConfig().DenebForkEpoch)
+	require.NoError(t, err)
+	electraS, err := slots.EpochStart(params.BeaconConfig().ElectraForkEpoch)
+	require.NoError(t, err)
+	fuluS, err := slots.EpochStart(params.BeaconConfig().FuluForkEpoch)
+	require.NoError(t, err)
+	cases := []struct {
+		b         func(*testing.T, primitives.Slot) interfaces.ReadOnlySignedBeaconBlock
+		name      string
+		slot      primitives.Slot
+		errExists bool
+	}{
+		{
+			name: "genesis - slot 0",
+			b:    signedTestBlockGenesis,
+		},
+		{
+			name: "last slot of phase 0",
+			b:    signedTestBlockGenesis,
+			slot: altairS - 1,
+		},
+		{
+			name: "first slot of altair",
+			b:    signedTestBlockAltair,
+			slot: altairS,
+		},
+		{
+			name: "last slot of altair",
+			b:    signedTestBlockAltair,
+			slot: bellaS - 1,
+		},
+		{
+			name: "first slot of bellatrix",
+			b:    signedTestBlockBellatrix,
+			slot: bellaS,
+		},
+		{
+			name: "first slot of capella",
+			b:    signedTestBlockCapella,
+			slot: capellaS,
+		},
+		{
+			name: "last slot of capella",
+			b:    signedTestBlockCapella,
+			slot: denebS - 1,
+		},
+		{
+			name: "first slot of deneb",
+			b:    signedTestBlockDeneb,
+			slot: denebS,
+		},
+		{
+			name: "first slot of electra",
+			b:    signedTestBlockElectra,
+			slot: electraS,
+		},
+		{
+			name: "first slot of fulu",
+			b:    signedTestBlockFulu,
+			slot: fuluS,
+		},
+		{
+			name:      "bellatrix block in altair slot",
+			b:         signedTestBlockBellatrix,
+			slot:      bellaS - 1,
+			errExists: true,
+		},
+		{
+			name:      "genesis block in altair slot",
+			b:         signedTestBlockGenesis,
+			slot:      bellaS - 1,
+			errExists: true,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			b := c.b(t, c.slot)
+			marshaled, err := b.MarshalSSZ()
+			require.NoError(t, err)
+			cf, err := FromBlock(marshaled)
+			require.NoError(t, err)
+			bcf, err := cf.UnmarshalBeaconBlock(marshaled)
+			if c.errExists {
+				require.NotNil(t, err)
+				return
+			}
+			require.NoError(t, err)
+			expected, err := b.Block().HashTreeRoot()
+			require.NoError(t, err)
+			actual, err := bcf.Block().HashTreeRoot()
+			require.NoError(t, err)
+			require.Equal(t, expected, actual)
+		})
+	}
 }
 
 func TestUnmarshalBlock(t *testing.T) {
-	undo, err := hackBellatrixMaxuint()
-	require.NoError(t, err)
-	defer func() {
-		require.NoError(t, undo())
-	}()
-	require.Equal(t, types.Epoch(math.MaxUint32), params.BeaconConfig().BellatrixForkEpoch)
+	defer util.HackForksMaxuint(t, []int{version.Electra, version.Fulu})()
+
 	genv := bytesutil.ToBytes4(params.BeaconConfig().GenesisForkVersion)
 	altairv := bytesutil.ToBytes4(params.BeaconConfig().AltairForkVersion)
 	bellav := bytesutil.ToBytes4(params.BeaconConfig().BellatrixForkVersion)
+	capellaV := bytesutil.ToBytes4(params.BeaconConfig().CapellaForkVersion)
+	denebV := bytesutil.ToBytes4(params.BeaconConfig().DenebForkVersion)
+	electraV := bytesutil.ToBytes4(params.BeaconConfig().ElectraForkVersion)
+	fuluV := bytesutil.ToBytes4(params.BeaconConfig().FuluForkVersion)
 	altairS, err := slots.EpochStart(params.BeaconConfig().AltairForkEpoch)
+	require.NoError(t, err)
 	bellaS, err := slots.EpochStart(params.BeaconConfig().BellatrixForkEpoch)
 	require.NoError(t, err)
+	capellaS, err := slots.EpochStart(params.BeaconConfig().CapellaForkEpoch)
+	require.NoError(t, err)
+	denebS, err := slots.EpochStart(params.BeaconConfig().DenebForkEpoch)
+	require.NoError(t, err)
+	electraS, err := slots.EpochStart(params.BeaconConfig().ElectraForkEpoch)
+	require.NoError(t, err)
+	fuluS, err := slots.EpochStart(params.BeaconConfig().FuluForkEpoch)
+	require.NoError(t, err)
 	cases := []struct {
-		b       func(*testing.T, types.Slot) interfaces.SignedBeaconBlock
+		b       func(*testing.T, primitives.Slot) interfaces.ReadOnlySignedBeaconBlock
 		name    string
 		version [4]byte
-		slot    types.Slot
+		slot    primitives.Slot
 		err     error
 	}{
 		{
@@ -235,6 +398,36 @@ func TestUnmarshalBlock(t *testing.T) {
 			b:       signedTestBlockBellatrix,
 			version: bellav,
 			slot:    bellaS,
+		},
+		{
+			name:    "first slot of capella",
+			b:       signedTestBlockCapella,
+			version: capellaV,
+			slot:    capellaS,
+		},
+		{
+			name:    "last slot of capella",
+			b:       signedTestBlockCapella,
+			version: capellaV,
+			slot:    denebS - 1,
+		},
+		{
+			name:    "first slot of deneb",
+			b:       signedTestBlockDeneb,
+			version: denebV,
+			slot:    denebS,
+		},
+		{
+			name:    "first slot of electra",
+			b:       signedTestBlockElectra,
+			version: electraV,
+			slot:    electraS,
+		},
+		{
+			name:    "first slot of fulu",
+			b:       signedTestBlockFulu,
+			version: fuluV,
+			slot:    fuluS,
 		},
 		{
 			name:    "bellatrix block in altair slot",
@@ -280,23 +473,32 @@ func TestUnmarshalBlock(t *testing.T) {
 }
 
 func TestUnmarshalBlindedBlock(t *testing.T) {
-	undo, err := hackBellatrixMaxuint()
-	require.NoError(t, err)
-	defer func() {
-		require.NoError(t, undo())
-	}()
-	require.Equal(t, types.Epoch(math.MaxUint32), params.BeaconConfig().BellatrixForkEpoch)
+	defer util.HackForksMaxuint(t, []int{version.Electra, version.Fulu})()
+
 	genv := bytesutil.ToBytes4(params.BeaconConfig().GenesisForkVersion)
 	altairv := bytesutil.ToBytes4(params.BeaconConfig().AltairForkVersion)
 	bellav := bytesutil.ToBytes4(params.BeaconConfig().BellatrixForkVersion)
+	capellaV := bytesutil.ToBytes4(params.BeaconConfig().CapellaForkVersion)
+	denebV := bytesutil.ToBytes4(params.BeaconConfig().DenebForkVersion)
+	electraV := bytesutil.ToBytes4(params.BeaconConfig().ElectraForkVersion)
+	fuluV := bytesutil.ToBytes4(params.BeaconConfig().FuluForkVersion)
 	altairS, err := slots.EpochStart(params.BeaconConfig().AltairForkEpoch)
+	require.NoError(t, err)
 	bellaS, err := slots.EpochStart(params.BeaconConfig().BellatrixForkEpoch)
 	require.NoError(t, err)
+	capellaS, err := slots.EpochStart(params.BeaconConfig().CapellaForkEpoch)
+	require.NoError(t, err)
+	denebS, err := slots.EpochStart(params.BeaconConfig().DenebForkEpoch)
+	require.NoError(t, err)
+	electraS, err := slots.EpochStart(params.BeaconConfig().ElectraForkEpoch)
+	require.NoError(t, err)
+	fuluS, err := slots.EpochStart(params.BeaconConfig().FuluForkEpoch)
+	require.NoError(t, err)
 	cases := []struct {
-		b       func(*testing.T, types.Slot) interfaces.SignedBeaconBlock
+		b       func(*testing.T, primitives.Slot) interfaces.ReadOnlySignedBeaconBlock
 		name    string
 		version [4]byte
-		slot    types.Slot
+		slot    primitives.Slot
 		err     error
 	}{
 		{
@@ -336,6 +538,36 @@ func TestUnmarshalBlindedBlock(t *testing.T) {
 			err:     errBlockForkMismatch,
 		},
 		{
+			name:    "first slot of capella",
+			b:       signedTestBlindedBlockCapella,
+			version: capellaV,
+			slot:    capellaS,
+		},
+		{
+			name:    "last slot of capella",
+			b:       signedTestBlindedBlockCapella,
+			version: capellaV,
+			slot:    denebS - 1,
+		},
+		{
+			name:    "first slot of deneb",
+			b:       signedTestBlindedBlockDeneb,
+			version: denebV,
+			slot:    denebS,
+		},
+		{
+			name:    "first slot of electra",
+			b:       signedTestBlindedBlockElectra,
+			version: electraV,
+			slot:    electraS,
+		},
+		{
+			name:    "first slot of fulu",
+			b:       signedTestBlindedBlockFulu,
+			version: fuluV,
+			slot:    fuluS,
+		},
+		{
 			name:    "genesis block in altair slot",
 			b:       signedTestBlockGenesis,
 			version: genv,
@@ -371,7 +603,11 @@ func TestUnmarshalBlindedBlock(t *testing.T) {
 	}
 }
 
-func signedTestBlockGenesis(t *testing.T, slot types.Slot) interfaces.SignedBeaconBlock {
+// ----------------------------------------------------------------------------
+// Phase 0
+// ----------------------------------------------------------------------------
+
+func signedTestBlockGenesis(t *testing.T, slot primitives.Slot) interfaces.ReadOnlySignedBeaconBlock {
 	b := util.NewBeaconBlock()
 	b.Block.Slot = slot
 	s, err := blocks.NewSignedBeaconBlock(b)
@@ -379,7 +615,11 @@ func signedTestBlockGenesis(t *testing.T, slot types.Slot) interfaces.SignedBeac
 	return s
 }
 
-func signedTestBlockAltair(t *testing.T, slot types.Slot) interfaces.SignedBeaconBlock {
+// ----------------------------------------------------------------------------
+// Altair
+// ----------------------------------------------------------------------------
+
+func signedTestBlockAltair(t *testing.T, slot primitives.Slot) interfaces.ReadOnlySignedBeaconBlock {
 	b := util.NewBeaconBlockAltair()
 	b.Block.Slot = slot
 	s, err := blocks.NewSignedBeaconBlock(b)
@@ -387,7 +627,11 @@ func signedTestBlockAltair(t *testing.T, slot types.Slot) interfaces.SignedBeaco
 	return s
 }
 
-func signedTestBlockBellatrix(t *testing.T, slot types.Slot) interfaces.SignedBeaconBlock {
+// ----------------------------------------------------------------------------
+// Bellatrix
+// ----------------------------------------------------------------------------
+
+func signedTestBlockBellatrix(t *testing.T, slot primitives.Slot) interfaces.ReadOnlySignedBeaconBlock {
 	b := util.NewBeaconBlockBellatrix()
 	b.Block.Slot = slot
 	s, err := blocks.NewSignedBeaconBlock(b)
@@ -395,10 +639,198 @@ func signedTestBlockBellatrix(t *testing.T, slot types.Slot) interfaces.SignedBe
 	return s
 }
 
-func signedTestBlindedBlockBellatrix(t *testing.T, slot types.Slot) interfaces.SignedBeaconBlock {
+func signedTestBlindedBlockBellatrix(t *testing.T, slot primitives.Slot) interfaces.ReadOnlySignedBeaconBlock {
 	b := util.NewBlindedBeaconBlockBellatrix()
 	b.Block.Slot = slot
 	s, err := blocks.NewSignedBeaconBlock(b)
 	require.NoError(t, err)
 	return s
+}
+
+// ----------------------------------------------------------------------------
+// Capella
+// ----------------------------------------------------------------------------
+
+func signedTestBlockCapella(t *testing.T, slot primitives.Slot) interfaces.ReadOnlySignedBeaconBlock {
+	b := util.NewBeaconBlockCapella()
+	b.Block.Slot = slot
+	s, err := blocks.NewSignedBeaconBlock(b)
+	require.NoError(t, err)
+	return s
+}
+
+func signedTestBlindedBlockCapella(t *testing.T, slot primitives.Slot) interfaces.ReadOnlySignedBeaconBlock {
+	b := util.NewBlindedBeaconBlockCapella()
+	b.Block.Slot = slot
+	s, err := blocks.NewSignedBeaconBlock(b)
+	require.NoError(t, err)
+	return s
+}
+
+// ----------------------------------------------------------------------------
+// Deneb
+// ----------------------------------------------------------------------------
+
+func signedTestBlockDeneb(t *testing.T, slot primitives.Slot) interfaces.ReadOnlySignedBeaconBlock {
+	b := util.NewBeaconBlockDeneb()
+	b.Block.Slot = slot
+	s, err := blocks.NewSignedBeaconBlock(b)
+	require.NoError(t, err)
+	return s
+}
+
+func signedTestBlindedBlockDeneb(t *testing.T, slot primitives.Slot) interfaces.ReadOnlySignedBeaconBlock {
+	b := util.NewBlindedBeaconBlockDeneb()
+	b.Message.Slot = slot
+	s, err := blocks.NewSignedBeaconBlock(b)
+	require.NoError(t, err)
+	return s
+}
+
+// ----------------------------------------------------------------------------
+// Electra
+// ----------------------------------------------------------------------------
+
+func signedTestBlockElectra(t *testing.T, slot primitives.Slot) interfaces.ReadOnlySignedBeaconBlock {
+	b := util.NewBeaconBlockElectra()
+	b.Block.Slot = slot
+	s, err := blocks.NewSignedBeaconBlock(b)
+	require.NoError(t, err)
+	return s
+}
+
+func signedTestBlindedBlockElectra(t *testing.T, slot primitives.Slot) interfaces.ReadOnlySignedBeaconBlock {
+	b := util.NewBlindedBeaconBlockElectra()
+	b.Message.Slot = slot
+	s, err := blocks.NewSignedBeaconBlock(b)
+	require.NoError(t, err)
+	return s
+}
+
+// ----------------------------------------------------------------------------
+// Fulu
+// ----------------------------------------------------------------------------
+
+func signedTestBlockFulu(t *testing.T, slot primitives.Slot) interfaces.ReadOnlySignedBeaconBlock {
+	b := util.NewBeaconBlockFulu()
+	b.Block.Slot = slot
+	s, err := blocks.NewSignedBeaconBlock(b)
+	require.NoError(t, err)
+	return s
+}
+
+func signedTestBlindedBlockFulu(t *testing.T, slot primitives.Slot) interfaces.ReadOnlySignedBeaconBlock {
+	b := util.NewBlindedBeaconBlockFulu()
+	b.Message.Slot = slot
+	s, err := blocks.NewSignedBeaconBlock(b)
+	require.NoError(t, err)
+	return s
+}
+
+func TestUnmarshalStateStandalone(t *testing.T) {
+	ctx := t.Context()
+	defer util.HackForksMaxuint(t, []int{version.Electra, version.Fulu})()
+
+	bc := params.BeaconConfig()
+	altairSlot, err := slots.EpochStart(bc.AltairForkEpoch)
+	require.NoError(t, err)
+	bellaSlot, err := slots.EpochStart(bc.BellatrixForkEpoch)
+	require.NoError(t, err)
+	capellaSlot, err := slots.EpochStart(bc.CapellaForkEpoch)
+	require.NoError(t, err)
+	denebSlot, err := slots.EpochStart(bc.DenebForkEpoch)
+	require.NoError(t, err)
+	electraSlot, err := slots.EpochStart(bc.ElectraForkEpoch)
+	require.NoError(t, err)
+	fuluSlot, err := slots.EpochStart(bc.FuluForkEpoch)
+	require.NoError(t, err)
+
+	cases := []struct {
+		name        string
+		version     int
+		slot        primitives.Slot
+		forkversion [4]byte
+	}{
+		{
+			name:        "phase0",
+			version:     version.Phase0,
+			slot:        0,
+			forkversion: bytesutil.ToBytes4(bc.GenesisForkVersion),
+		},
+		{
+			name:        "altair",
+			version:     version.Altair,
+			slot:        altairSlot,
+			forkversion: bytesutil.ToBytes4(bc.AltairForkVersion),
+		},
+		{
+			name:        "bellatrix",
+			version:     version.Bellatrix,
+			slot:        bellaSlot,
+			forkversion: bytesutil.ToBytes4(bc.BellatrixForkVersion),
+		},
+		{
+			name:        "capella",
+			version:     version.Capella,
+			slot:        capellaSlot,
+			forkversion: bytesutil.ToBytes4(bc.CapellaForkVersion),
+		},
+		{
+			name:        "deneb",
+			version:     version.Deneb,
+			slot:        denebSlot,
+			forkversion: bytesutil.ToBytes4(bc.DenebForkVersion),
+		},
+		{
+			name:        "electra",
+			version:     version.Electra,
+			slot:        electraSlot,
+			forkversion: bytesutil.ToBytes4(bc.ElectraForkVersion),
+		},
+		{
+			name:        "fulu",
+			version:     version.Fulu,
+			slot:        fuluSlot,
+			forkversion: bytesutil.ToBytes4(bc.FuluForkVersion),
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			// Create a state for the specific version
+			originalState, err := stateForVersion(c.version)
+			require.NoError(t, err)
+			require.NoError(t, originalState.SetFork(&ethpb.Fork{
+				PreviousVersion: make([]byte, 4),
+				CurrentVersion:  c.forkversion[:],
+				Epoch:           0,
+			}))
+			require.NoError(t, originalState.SetSlot(c.slot))
+
+			marshaled, err := originalState.MarshalSSZ()
+			require.NoError(t, err)
+
+			unmarshaledState, err := UnmarshalState(marshaled)
+			require.NoError(t, err)
+			require.NotNil(t, unmarshaledState)
+
+			// Verify the unmarshaled state matches the original
+			expectedRoot, err := originalState.HashTreeRoot(ctx)
+			require.NoError(t, err)
+			actualRoot, err := unmarshaledState.HashTreeRoot(ctx)
+			require.NoError(t, err)
+			require.DeepEqual(t, expectedRoot, actualRoot)
+
+			// Verify basic state properties
+			require.Equal(t, c.slot, unmarshaledState.Slot())
+			fork := unmarshaledState.Fork()
+			require.DeepEqual(t, c.forkversion[:], fork.CurrentVersion)
+		})
+	}
+
+	t.Run("invalid state data", func(t *testing.T) {
+		invalidData := []byte("bad")
+		_, err := UnmarshalState(invalidData)
+		require.ErrorContains(t, "failed to detect version from state", err)
+	})
 }

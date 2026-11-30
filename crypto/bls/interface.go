@@ -1,7 +1,7 @@
 package bls
 
 import (
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls/common"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls/common"
 )
 
 // PublicKey represents a BLS public key.

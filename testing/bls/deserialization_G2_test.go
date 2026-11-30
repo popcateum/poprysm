@@ -4,10 +4,10 @@ import (
 	"encoding/hex"
 	"testing"
 
+	"github.com/OffchainLabs/prysm/v7/crypto/bls"
+	"github.com/OffchainLabs/prysm/v7/testing/bls/utils"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
 	"github.com/ghodss/yaml"
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls"
-	"github.com/prysmaticlabs/prysm/v3/testing/bls/utils"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
 )
 
 func TestDeserializationG2(t *testing.T) {

@@ -2,16 +2,18 @@ package endtoend
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"strconv"
 	"testing"
 	"time"
 
+	"github.com/OffchainLabs/prysm/v7/testing/endtoend/components"
+	"github.com/OffchainLabs/prysm/v7/testing/endtoend/components/eth1"
+	"github.com/OffchainLabs/prysm/v7/testing/endtoend/helpers"
+	e2e "github.com/OffchainLabs/prysm/v7/testing/endtoend/params"
+	e2etypes "github.com/OffchainLabs/prysm/v7/testing/endtoend/types"
 	"github.com/pkg/errors"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/testing/endtoend/components"
-	"github.com/prysmaticlabs/prysm/v3/testing/endtoend/components/eth1"
-	"github.com/prysmaticlabs/prysm/v3/testing/endtoend/helpers"
-	e2e "github.com/prysmaticlabs/prysm/v3/testing/endtoend/params"
-	e2etypes "github.com/prysmaticlabs/prysm/v3/testing/endtoend/types"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -26,6 +28,8 @@ type componentHandler struct {
 	web3Signer               e2etypes.ComponentRunner
 	bootnode                 e2etypes.ComponentRunner
 	eth1Miner                e2etypes.ComponentRunner
+	txGen                    e2etypes.ComponentRunner
+	builders                 e2etypes.MultipleComponentRunners
 	eth1Proxy                e2etypes.MultipleComponentRunners
 	eth1Nodes                e2etypes.MultipleComponentRunners
 	beaconNodes              e2etypes.MultipleComponentRunners
@@ -35,23 +39,30 @@ type componentHandler struct {
 }
 
 func NewComponentHandler(cfg *e2etypes.E2EConfig, t *testing.T) *componentHandler {
-	return &componentHandler{cfg: cfg, t: t}
+	ctx, done := context.WithCancel(t.Context())
+	g, ctx := errgroup.WithContext(ctx)
+
+	return &componentHandler{
+		ctx:       ctx,
+		done:      done,
+		group:     g,
+		cfg:       cfg,
+		t:         t,
+		eth1Miner: eth1.NewMiner(),
+	}
 }
 
 func (c *componentHandler) setup() {
 	t, config := c.t, c.cfg
+	ctx, g := c.ctx, c.group
 	t.Logf("Shard index: %d\n", e2e.TestParams.TestShardIndex)
 	t.Logf("Starting time: %s\n", time.Now().String())
 	t.Logf("Log Path: %s\n", e2e.TestParams.LogPath)
 
-	minGenesisActiveCount := int(params.BeaconConfig().MinGenesisActiveValidatorCount)
 	multiClientActive := e2e.TestParams.LighthouseBeaconNodeCount > 0
 	var keyGen e2etypes.ComponentRunner
 	var lighthouseValidatorNodes e2etypes.MultipleComponentRunners
 	var lighthouseNodes *components.LighthouseBeaconNodeSet
-
-	c.ctx, c.done = context.WithCancel(context.Background())
-	g, ctx := errgroup.WithContext(c.ctx)
 
 	tracingSink := components.NewTracingSink(config.TracingSinkEndpoint)
 	g.Go(func() error {
@@ -92,27 +103,32 @@ func (c *componentHandler) setup() {
 	})
 	c.bootnode = bootNode
 
+	miner, ok := c.eth1Miner.(*eth1.Miner)
+	if !ok {
+		g.Go(func() error {
+			return errors.New("c.eth1Miner fails type assertion to *eth1.Miner")
+		})
+		return
+	}
 	// ETH1 miner.
-	eth1Miner := eth1.NewMiner()
 	g.Go(func() error {
 		if err := helpers.ComponentsStarted(ctx, []e2etypes.ComponentRunner{bootNode}); err != nil {
 			return errors.Wrap(err, "miner require boot node to run")
 		}
-		eth1Miner.SetBootstrapENR(bootNode.ENR())
-		if err := eth1Miner.Start(ctx); err != nil {
+		miner.SetBootstrapENR(bootNode.ENR())
+		if err := miner.Start(ctx); err != nil {
 			return errors.Wrap(err, "failed to start the ETH1 miner")
 		}
 		return nil
 	})
-	c.eth1Miner = eth1Miner
 
 	// ETH1 non-mining nodes.
 	eth1Nodes := eth1.NewNodeSet()
 	g.Go(func() error {
-		if err := helpers.ComponentsStarted(ctx, []e2etypes.ComponentRunner{eth1Miner}); err != nil {
+		if err := helpers.ComponentsStarted(ctx, []e2etypes.ComponentRunner{miner}); err != nil {
 			return errors.Wrap(err, "execution nodes require miner to run")
 		}
-		eth1Nodes.SetMinerENR(eth1Miner.ENR())
+		eth1Nodes.SetMinerENR(miner.ENR())
 		if err := eth1Nodes.Start(ctx); err != nil {
 			return errors.Wrap(err, "failed to start ETH1 nodes")
 		}
@@ -120,36 +136,46 @@ func (c *componentHandler) setup() {
 	})
 	c.eth1Nodes = eth1Nodes
 
-	g.Go(func() error {
-		if err := helpers.ComponentsStarted(ctx, []e2etypes.ComponentRunner{eth1Nodes}); err != nil {
-			return errors.Wrap(err, "sending and mining deposits require ETH1 nodes to run")
-		}
-		if err := components.SendAndMineDeposits(eth1Miner.KeystorePath(), minGenesisActiveCount, 0, true /* partial */); err != nil {
-			return errors.Wrap(err, "failed to send and mine deposits")
-		}
-		return nil
-	})
-
-	if config.TestCheckpointSync {
-		appendDebugEndpoints(config)
+	var builders *components.BuilderSet
+	var proxies *eth1.ProxySet
+	if config.UseBuilder {
+		// Builder
+		builders = components.NewBuilderSet()
+		g.Go(func() error {
+			if err := helpers.ComponentsStarted(ctx, []e2etypes.ComponentRunner{eth1Nodes}); err != nil {
+				return errors.Wrap(err, "builders require execution nodes to run")
+			}
+			if err := builders.Start(ctx); err != nil {
+				return errors.Wrap(err, "failed to start builders")
+			}
+			return nil
+		})
+		c.builders = builders
+	} else {
+		// Proxies
+		proxies = eth1.NewProxySet()
+		g.Go(func() error {
+			if err := helpers.ComponentsStarted(ctx, []e2etypes.ComponentRunner{eth1Nodes}); err != nil {
+				return errors.Wrap(err, "proxies require execution nodes to run")
+			}
+			if err := proxies.Start(ctx); err != nil {
+				return errors.Wrap(err, "failed to start proxies")
+			}
+			return nil
+		})
+		c.eth1Proxy = proxies
 	}
-	// Proxies
-	proxies := eth1.NewProxySet()
-	g.Go(func() error {
-		if err := helpers.ComponentsStarted(ctx, []e2etypes.ComponentRunner{eth1Nodes}); err != nil {
-			return errors.Wrap(err, "proxies require execution nodes to run")
-		}
-		if err := proxies.Start(ctx); err != nil {
-			return errors.Wrap(err, "failed to start proxies")
-		}
-		return nil
-	})
-	c.eth1Proxy = proxies
 
 	// Beacon nodes.
 	beaconNodes := components.NewBeaconNodes(config)
 	g.Go(func() error {
-		if err := helpers.ComponentsStarted(ctx, []e2etypes.ComponentRunner{eth1Nodes, proxies, bootNode}); err != nil {
+		wantedComponents := []e2etypes.ComponentRunner{eth1Nodes, bootNode}
+		if config.UseBuilder {
+			wantedComponents = append(wantedComponents, builders)
+		} else {
+			wantedComponents = append(wantedComponents, proxies)
+		}
+		if err := helpers.ComponentsStarted(ctx, wantedComponents); err != nil {
 			return errors.Wrap(err, "beacon nodes require proxies, execution and boot node to run")
 		}
 		beaconNodes.SetENR(bootNode.ENR())
@@ -163,7 +189,13 @@ func (c *componentHandler) setup() {
 	if multiClientActive {
 		lighthouseNodes = components.NewLighthouseBeaconNodes(config)
 		g.Go(func() error {
-			if err := helpers.ComponentsStarted(ctx, []e2etypes.ComponentRunner{eth1Nodes, proxies, bootNode, beaconNodes}); err != nil {
+			wantedComponents := []e2etypes.ComponentRunner{eth1Nodes, bootNode, beaconNodes}
+			if config.UseBuilder {
+				wantedComponents = append(wantedComponents, builders)
+			} else {
+				wantedComponents = append(wantedComponents, proxies)
+			}
+			if err := helpers.ComponentsStarted(ctx, wantedComponents); err != nil {
 				return errors.Wrap(err, "lighthouse beacon nodes require proxies, execution, beacon and boot node to run")
 			}
 			lighthouseNodes.SetENR(bootNode.ENR())
@@ -211,7 +243,12 @@ func (c *componentHandler) setup() {
 func (c *componentHandler) required() []e2etypes.ComponentRunner {
 	multiClientActive := e2e.TestParams.LighthouseBeaconNodeCount > 0
 	requiredComponents := []e2etypes.ComponentRunner{
-		c.tracingSink, c.eth1Nodes, c.bootnode, c.beaconNodes, c.validatorNodes, c.eth1Proxy,
+		c.tracingSink, c.eth1Nodes, c.bootnode, c.beaconNodes, c.validatorNodes,
+	}
+	if c.cfg.UseBuilder {
+		requiredComponents = append(requiredComponents, c.builders)
+	} else {
+		requiredComponents = append(requiredComponents, c.eth1Proxy)
 	}
 	if multiClientActive {
 		requiredComponents = append(requiredComponents, []e2etypes.ComponentRunner{c.keygen, c.lighthouseBeaconNodes, c.lighthouseValidatorNodes}...)
@@ -219,10 +256,37 @@ func (c *componentHandler) required() []e2etypes.ComponentRunner {
 	return requiredComponents
 }
 
-func appendDebugEndpoints(cfg *e2etypes.E2EConfig) {
-	debug := []string{
-		"--enable-debug-rpc-endpoints",
-		"--grpc-max-msg-size=65568081",
+func (c *componentHandler) printPIDs(logger func(string, ...any)) {
+	msg := "\nPID of components. Attach a debugger... if you dare!\n\n"
+
+	msg += "This test PID: " + strconv.Itoa(os.Getpid()) + " (parent=" + strconv.Itoa(os.Getppid()) + ")\n"
+
+	msg += fmt.Sprintf("Prysm beacon chain nodes: %v\n", PIDsFromMultiComponentRunner(c.beaconNodes))
+	msg += fmt.Sprintf("Prysm validators: %v\n", PIDsFromMultiComponentRunner(c.validatorNodes))
+	if c.lighthouseBeaconNodes != nil {
+		msg += fmt.Sprintf("Lighthouse beacon chain nodes: %v\n", PIDsFromMultiComponentRunner(c.lighthouseBeaconNodes))
 	}
-	cfg.BeaconFlags = append(cfg.BeaconFlags, debug...)
+	if c.lighthouseValidatorNodes != nil {
+		msg += fmt.Sprintf("Lighthouse validators: %v\n", PIDsFromMultiComponentRunner(c.lighthouseValidatorNodes))
+	}
+	msg += fmt.Sprintf("Validators: %v\n", PIDsFromMultiComponentRunner(c.validatorNodes))
+	msg += fmt.Sprintf("ETH1 nodes: %v\n", PIDsFromMultiComponentRunner(c.eth1Nodes))
+
+	logger(msg)
+}
+
+func PIDsFromMultiComponentRunner(runner e2etypes.MultipleComponentRunners) []int {
+	var pids []int
+
+	for i := 0; true; i++ {
+		c, err := runner.ComponentAtIndex(i)
+		if c == nil || err != nil {
+			break
+		}
+		p := c.UnderlyingProcess()
+		if p != nil {
+			pids = append(pids, p.Pid)
+		}
+	}
+	return pids
 }

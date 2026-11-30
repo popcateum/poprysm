@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -20,23 +19,14 @@ var gitTag = "Unknown"
 
 var clientName = "Prysm"
 
-// UsePoprysm sets the client identity before starting either role.
 func UsePoprysm() {
 	clientName = "Poprysm"
 	if gitTag == "Unknown" || gitTag == "{STABLE_GIT_TAG}" {
-		gitTag = "v3.1.2-popcateum.5"
-	}
-	if info, ok := debug.ReadBuildInfo(); ok && gitCommit == "Local build" {
-		for _, setting := range info.Settings {
-			if setting.Key == "vcs.revision" {
-				gitCommit = setting.Value
-			}
-		}
+		gitTag = "v7.3.2-popcateum-dev"
 	}
 }
 
-// Poprysm identifies the downstream client and its upstream compatibility baseline.
-func Poprysm() string { return BuildData() + " (Prysm v3.1.2)" }
+func Poprysm() string { return BuildData() + " (Prysm v7.3.2)" }
 
 // Version returns the version string of this build.
 func Version() string {
@@ -55,8 +45,17 @@ func SemanticVersion() string {
 	return gitTag
 }
 
+// GitCommit returns the current build commit hash.
+func GitCommit() string {
+	return resolvedGitCommit()
+}
+
 // BuildData returns the git tag and commit of the current build.
 func BuildData() string {
+	return fmt.Sprintf("%s/%s/%s", clientName, gitTag, resolvedGitCommit())
+}
+
+func resolvedGitCommit() string {
 	// if doing a local build, these values are not interpolated
 	if gitCommit == "{STABLE_GIT_COMMIT}" {
 		commit, err := exec.Command("git", "rev-parse", "HEAD").Output()
@@ -66,5 +65,15 @@ func BuildData() string {
 			gitCommit = strings.TrimRight(string(commit), "\r\n")
 		}
 	}
-	return fmt.Sprintf("%s/%s/%s", clientName, gitTag, gitCommit)
+	return gitCommit
+}
+
+// GetCommitPrefix returns the first 4 characters of the git commit.
+// This is used for graffiti generation per the client identification spec.
+// Note: BuildData() must be called before this (happens at startup via Version()).
+func GetCommitPrefix() string {
+	if len(gitCommit) < 4 {
+		return gitCommit
+	}
+	return gitCommit[:4]
 }

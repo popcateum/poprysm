@@ -1,10 +1,13 @@
+//go:build minimal
+
 package validator
 
 import (
 	"io"
+	"os"
 	"testing"
 
-	"github.com/prysmaticlabs/prysm/v3/config/params"
+	"github.com/OffchainLabs/prysm/v7/config/params"
 	"github.com/sirupsen/logrus"
 )
 
@@ -16,5 +19,5 @@ func TestMain(m *testing.M) {
 	defer params.OverrideBeaconConfig(prevConfig)
 	params.OverrideBeaconConfig(params.MinimalSpecConfig())
 
-	m.Run()
+	os.Exit(m.Run())
 }

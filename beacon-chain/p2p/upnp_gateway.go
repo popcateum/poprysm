@@ -2,12 +2,13 @@ package p2p
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
-	"math/big"
 	"net"
 	"strings"
 	"time"
+
+	"github.com/OffchainLabs/prysm/v7/crypto/rand"
+	"github.com/OffchainLabs/prysm/v7/math"
 
 	"github.com/huin/goupnp"
 	igd "github.com/huin/goupnp/dcps/internetgateway2"
@@ -96,7 +97,7 @@ func (g *upnpGateway) mapPort(ctx context.Context, proto string, inside, preferr
 	for attempt := 0; attempt < 5; attempt++ {
 		err := g.client.AddPortMappingCtx(ctx, "", port, protocol, uint16(inside), g.inside.String(), true, mappingDescription, seconds)
 		if err == nil {
-			return int(port), nil
+			return math.Int(uint64(port))
 		}
 		var fault *soap.SOAPFaultError
 		if !errors.As(err, &fault) {
@@ -115,13 +116,12 @@ func (g *upnpGateway) mapPort(ctx context.Context, proto string, inside, preferr
 					seconds = 0
 					continue
 				}
-				return int(assigned), err
+				if err != nil {
+					return 0, err
+				}
+				return math.Int(uint64(assigned))
 			}
-			offset, err := rand.Int(rand.Reader, big.NewInt(16384))
-			if err != nil {
-				return 0, err
-			}
-			port = 49152 + uint16(offset.Uint64())
+			port = 49152 + uint16(rand.NewGenerator().Intn(16384))
 		default:
 			return 0, err
 		}
@@ -136,7 +136,7 @@ func (g *upnpGateway) unmapPort(ctx context.Context, protocol string, inside, ou
 	if err != nil {
 		return err
 	}
-	if int(internal) != inside || !g.inside.Equal(net.ParseIP(host)) || description != mappingDescription {
+	if uint64(internal) != uint64(inside) || !g.inside.Equal(net.ParseIP(host)) || description != mappingDescription {
 		return nil
 	}
 	return g.client.DeletePortMappingCtx(ctx, "", uint16(outside), proto)

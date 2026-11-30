@@ -16,9 +16,9 @@ import (
 	"reflect"
 	"time"
 
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	pb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	pb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
 	"github.com/sirupsen/logrus"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -49,12 +49,12 @@ func main() {
 	for _, endpt := range endpts {
 		conn, err := grpc.Dial(endpt, grpc.WithInsecure())
 		if err != nil {
-			log.WithError(err).Fatal("fail to dial")
+			log.WithError(err).Fatal("Fail to dial")
 		}
 		clients[endpt] = pb.NewBeaconChainClient(conn)
 	}
 
-	ticker := time.NewTicker(time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second)
+	ticker := time.NewTicker(params.BeaconConfig().SlotDuration())
 	go func() {
 		for range ticker.C {
 			if *compare {
@@ -78,7 +78,7 @@ func displayHeads(clients map[string]pb.BeaconChainClient) {
 	}
 }
 
-// compare heads between all RPC end points, log the missmatch if there's one.
+// compare heads between all RPC end points, log the mismatch if there's one.
 func compareHeads(clients map[string]pb.BeaconChainClient) {
 	endpt1 := randomEndpt(clients)
 	head1, err := clients[endpt1].GetChainHead(context.Background(), &emptypb.Empty{})
@@ -101,14 +101,14 @@ func compareHeads(clients map[string]pb.BeaconChainClient) {
 			log.Fatal(err)
 		}
 		if !reflect.DeepEqual(head1, head2) {
-			log.Error("Uh oh! Heads missmatched!")
+			log.Error("Uh oh! Heads mismatched!")
 			logHead(endpt1, head1)
 			logHead(endpt2, head2)
 
 			if (head1.HeadSlot+1)%params.BeaconConfig().SlotsPerEpoch == 0 {
 				p, err := clients[endpt2].GetValidatorParticipation(context.Background(), &pb.GetValidatorParticipationRequest{
 					QueryFilter: &pb.GetValidatorParticipationRequest_Epoch{
-						Epoch: types.Epoch(head2.HeadSlot / params.BeaconConfig().SlotsPerEpoch),
+						Epoch: primitives.Epoch(head2.HeadSlot / params.BeaconConfig().SlotsPerEpoch),
 					},
 				})
 				if err != nil {
@@ -123,21 +123,21 @@ func compareHeads(clients map[string]pb.BeaconChainClient) {
 func logHead(endpt string, head *pb.ChainHead) {
 	log.WithFields(
 		logrus.Fields{
-			"HeadSlot":       head.HeadSlot,
-			"HeadRoot":       hex.EncodeToString(head.HeadBlockRoot),
-			"JustifiedEpoch": head.JustifiedEpoch,
-			"JustifiedRoot":  hex.EncodeToString(head.JustifiedBlockRoot),
-			"FinalizedEpoch": head.FinalizedEpoch,
-			"FinalizedRoot":  hex.EncodeToString(head.FinalizedBlockRoot),
+			"headSlot":       head.HeadSlot,
+			"headRoot":       hex.EncodeToString(head.HeadBlockRoot),
+			"justifiedEpoch": head.JustifiedEpoch,
+			"justifiedRoot":  hex.EncodeToString(head.JustifiedBlockRoot),
+			"finalizedEpoch": head.FinalizedEpoch,
+			"finalizedRoot":  hex.EncodeToString(head.FinalizedBlockRoot),
 		}).Info("Head from beacon node ", endpt)
 }
 
 func logParticipation(endpt string, p *pb.ValidatorParticipation) {
 	log.WithFields(
 		logrus.Fields{
-			"VotedEther":        p.VotedEther,
-			"TotalEther":        p.EligibleEther,
-			"ParticipationRate": p.GlobalParticipationRate,
+			"votedEther":        p.VotedEther,
+			"totalEther":        p.EligibleEther,
+			"participationRate": p.GlobalParticipationRate,
 		}).Info("Participation rate from beacon node ", endpt)
 }
 

@@ -7,19 +7,20 @@ import (
 	"reflect"
 	"sync"
 
+	"github.com/OffchainLabs/methodical-ssz/ssz"
 	"github.com/minio/highwayhash"
 	"github.com/minio/sha256-simd"
-	fastssz "github.com/prysmaticlabs/fastssz"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
 	"golang.org/x/crypto/sha3"
 	"google.golang.org/protobuf/proto"
+
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
 )
 
 // ErrNilProto can occur when attempting to hash a protobuf message that is nil
 // or has nil objects within lists.
 var ErrNilProto = errors.New("cannot hash a nil protobuf message")
 
-var sha256Pool = sync.Pool{New: func() interface{} {
+var sha256Pool = sync.Pool{New: func() any {
 	return sha256.New()
 }}
 
@@ -75,13 +76,13 @@ func CustomSHA256Hasher() func([]byte) [32]byte {
 	}
 }
 
-var keccak256Pool = sync.Pool{New: func() interface{} {
+var keccak256Pool = sync.Pool{New: func() any {
 	return sha3.NewLegacyKeccak256()
 }}
 
-// HashKeccak256 defines a function which returns the Keccak-256/SHA3
+// Keccak256 defines a function which returns the Keccak-256/SHA3
 // hash of the data passed in.
-func HashKeccak256(data []byte) [32]byte {
+func Keccak256(data []byte) [32]byte {
 	var b [32]byte
 
 	h, ok := keccak256Pool.Get().(hash.Hash)
@@ -102,13 +103,13 @@ func HashKeccak256(data []byte) [32]byte {
 	return b
 }
 
-// HashProto hashes a protocol buffer message using sha256.
-func HashProto(msg proto.Message) (result [32]byte, err error) {
+// Proto hashes a protocol buffer message using sha256.
+func Proto(msg proto.Message) (result [32]byte, err error) {
 	if msg == nil || reflect.ValueOf(msg).IsNil() {
 		return [32]byte{}, ErrNilProto
 	}
 	var data []byte
-	if m, ok := msg.(fastssz.Marshaler); ok {
+	if m, ok := msg.(ssz.Marshaler); ok {
 		data, err = m.MarshalSSZ()
 	} else {
 		data, err = proto.Marshal(msg)

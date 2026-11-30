@@ -7,14 +7,13 @@ import (
 	"fmt"
 	"runtime/debug"
 
+	"github.com/OffchainLabs/prysm/v7/monitoring/tracing/trace"
 	pubsub "github.com/libp2p/go-libp2p-pubsub"
 	"github.com/sirupsen/logrus"
-	"go.opencensus.io/trace"
+	"go.opentelemetry.io/otel/codes"
 )
 
 const noMsgData = "message contains no data"
-
-var log = logrus.WithField("prefix", "message-handler")
 
 // SafelyHandleMessage will recover and log any panic that occurs from the
 // function argument.
@@ -25,10 +24,7 @@ func SafelyHandleMessage(ctx context.Context, fn func(ctx context.Context, messa
 	if err := fn(ctx, msg); err != nil {
 		// Report any error on the span, if one exists.
 		if span := trace.FromContext(ctx); span != nil {
-			span.SetStatus(trace.Status{
-				Code:    trace.StatusCodeInternal,
-				Message: err.Error(),
-			})
+			span.SetStatus(codes.Error, err.Error())
 		}
 	}
 }
@@ -52,10 +48,7 @@ func HandlePanic(ctx context.Context, msg *pubsub.Message) {
 			return
 		}
 		if span := trace.FromContext(ctx); span != nil {
-			span.SetStatus(trace.Status{
-				Code:    trace.StatusCodeInternal,
-				Message: fmt.Sprintf("Panic: %v", r),
-			})
+			span.SetStatus(codes.Error, fmt.Sprintf("Panic: %v", r))
 		}
 	}
 }

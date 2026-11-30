@@ -1,19 +1,18 @@
 package kv
 
 import (
-	"context"
 	"testing"
 
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
 )
 
 func TestArchivedPointIndexRoot_CanSaveRetrieve(t *testing.T) {
 	db := setupDB(t)
-	ctx := context.Background()
-	i1 := types.Slot(100)
+	ctx := t.Context()
+	i1 := primitives.Slot(100)
 	r1 := [32]byte{'A'}
 
 	received := db.ArchivedPointRoot(ctx, i1)
@@ -28,10 +27,10 @@ func TestArchivedPointIndexRoot_CanSaveRetrieve(t *testing.T) {
 
 func TestLastArchivedPoint_CanRetrieve(t *testing.T) {
 	db := setupDB(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	i, err := db.LastArchivedSlot(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, types.Slot(0), i, "Did not get correct index")
+	assert.Equal(t, primitives.Slot(0), i, "Did not get correct index")
 
 	st, err := util.NewBeaconState()
 	require.NoError(t, err)
@@ -47,5 +46,5 @@ func TestLastArchivedPoint_CanRetrieve(t *testing.T) {
 
 	i, err = db.LastArchivedSlot(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, types.Slot(3), i, "Did not get correct index")
+	assert.Equal(t, primitives.Slot(3), i, "Did not get correct index")
 }

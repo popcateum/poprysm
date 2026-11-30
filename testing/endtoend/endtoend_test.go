@@ -7,38 +7,40 @@ package endtoend
 import (
 	"context"
 	"fmt"
+	"math"
+	"math/big"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/prysmaticlabs/prysm/v3/api/client/beacon"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	"github.com/prysmaticlabs/prysm/v3/io/file"
-	enginev1 "github.com/prysmaticlabs/prysm/v3/proto/engine/v1"
-	"github.com/prysmaticlabs/prysm/v3/proto/eth/service"
-	v1 "github.com/prysmaticlabs/prysm/v3/proto/eth/v1"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
+	"github.com/OffchainLabs/prysm/v7/api/client/beacon"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/transition"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	"github.com/OffchainLabs/prysm/v7/genesis"
+	"github.com/OffchainLabs/prysm/v7/io/file"
+	enginev1 "github.com/OffchainLabs/prysm/v7/proto/engine/v1"
+	eth "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/endtoend/components"
+	"github.com/OffchainLabs/prysm/v7/testing/endtoend/components/eth1"
+	ev "github.com/OffchainLabs/prysm/v7/testing/endtoend/evaluators"
+	"github.com/OffchainLabs/prysm/v7/testing/endtoend/helpers"
+	e2e "github.com/OffchainLabs/prysm/v7/testing/endtoend/params"
+	e2etypes "github.com/OffchainLabs/prysm/v7/testing/endtoend/types"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
 	"github.com/pkg/errors"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/transition"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	eth "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/endtoend/components"
-	"github.com/prysmaticlabs/prysm/v3/testing/endtoend/components/eth1"
-	ev "github.com/prysmaticlabs/prysm/v3/testing/endtoend/evaluators"
-	"github.com/prysmaticlabs/prysm/v3/testing/endtoend/helpers"
-	e2e "github.com/prysmaticlabs/prysm/v3/testing/endtoend/params"
-	e2etypes "github.com/prysmaticlabs/prysm/v3/testing/endtoend/types"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -46,6 +48,9 @@ const (
 	// allNodesStartTimeout defines period after which nodes are considered
 	// stalled (safety measure for nodes stuck at startup, shouldn't normally happen).
 	allNodesStartTimeout = 5 * time.Minute
+	// syncMatchTimeout is the longest checkpoint/beacon sync helpers should wait for a new node
+	// to match a known-good head. A matching head usually happens quickly, but CI can be slow.
+	syncMatchTimeout = 5 * time.Minute
 
 	// errGeneralCode is used to represent the string value for all general process errors.
 	errGeneralCode = "exit status 1"
@@ -60,6 +65,8 @@ type testRunner struct {
 	t          *testing.T
 	config     *e2etypes.E2EConfig
 	comHandler *componentHandler
+	depositor  *eth1.Depositor
+	genesis    state.BeaconState
 }
 
 // newTestRunner creates E2E test runner.
@@ -70,40 +77,62 @@ func newTestRunner(t *testing.T, config *e2etypes.E2EConfig) *testRunner {
 	}
 }
 
-// run executes configured E2E test.
+type runEvent func() error
+
+func (r *testRunner) runBase(runEvents []runEvent) {
+	r.comHandler = NewComponentHandler(r.config, r.t)
+	r.comHandler.group.Go(func() error {
+		miner, ok := r.comHandler.eth1Miner.(*eth1.Miner)
+		if !ok {
+			return errors.New("in runBase, comHandler.eth1Miner fails type assertion to *eth1.Miner")
+		}
+		if err := helpers.ComponentsStarted(r.comHandler.ctx, []e2etypes.ComponentRunner{miner}); err != nil {
+			return errors.Wrap(err, "eth1Miner component never started - cannot send deposits")
+		}
+		keyPath, err := e2e.TestParams.Paths.MinerKeyPath()
+		if err != nil {
+			return errors.Wrap(err, "error getting miner key file from bazel static files")
+		}
+		key, err := helpers.KeyFromPath(keyPath, miner.Password())
+		if err != nil {
+			return errors.Wrap(err, "failed to read key from miner wallet")
+		}
+		client, err := helpers.MinerRPCClient()
+		if err != nil {
+			return errors.Wrap(err, "failed to initialize a client to connect to the miner EL node")
+		}
+		r.depositor = &eth1.Depositor{Key: key, Client: client, NetworkId: big.NewInt(eth1.NetworkId)}
+		if err := r.depositor.Start(r.comHandler.ctx); err != nil {
+			return errors.Wrap(err, "depositor.Start failed")
+		}
+		return nil
+	})
+	r.comHandler.setup()
+
+	for _, re := range runEvents {
+		r.addEvent(re)
+	}
+
+	if err := r.comHandler.group.Wait(); err != nil && !errors.Is(err, context.Canceled) {
+		// At the end of the main evaluator goroutine all nodes are killed, no need to fail the test.
+		if strings.Contains(err.Error(), "signal: killed") {
+			return
+		}
+		r.t.Fatalf("E2E test ended in error: %v", err)
+	}
+}
+
+// run is the stock test runner
 func (r *testRunner) run() {
-	r.comHandler = NewComponentHandler(r.config, r.t)
-	r.comHandler.setup()
-
-	// Run E2E evaluators and tests.
-	r.addEvent(r.defaultEndToEndRun)
-
-	if err := r.comHandler.group.Wait(); err != nil && !errors.Is(err, context.Canceled) {
-		// At the end of the main evaluator goroutine all nodes are killed, no need to fail the test.
-		if strings.Contains(err.Error(), "signal: killed") {
-			return
-		}
-		r.t.Fatalf("E2E test ended in error: %v", err)
-	}
+	r.runBase([]runEvent{r.defaultEndToEndRun})
 }
 
+// scenarioRunner runs more complex scenarios to exercise error handling for unhappy paths
 func (r *testRunner) scenarioRunner() {
-	r.comHandler = NewComponentHandler(r.config, r.t)
-	r.comHandler.setup()
-
-	// Run E2E evaluators and tests.
-	r.addEvent(r.scenarioRun)
-
-	if err := r.comHandler.group.Wait(); err != nil && !errors.Is(err, context.Canceled) {
-		// At the end of the main evaluator goroutine all nodes are killed, no need to fail the test.
-		if strings.Contains(err.Error(), "signal: killed") {
-			return
-		}
-		r.t.Fatalf("E2E test ended in error: %v", err)
-	}
+	r.runBase([]runEvent{r.scenarioRun})
 }
 
-func (r *testRunner) waitExtra(ctx context.Context, e types.Epoch, conn *grpc.ClientConn, extra types.Epoch) error {
+func (r *testRunner) waitExtra(ctx context.Context, e primitives.Epoch, conn *grpc.ClientConn, extra primitives.Epoch) error {
 	spe := uint64(params.BeaconConfig().SlotsPerEpoch.Mul(params.BeaconConfig().SecondsPerSlot))
 	dl := time.Now().Add(time.Second * time.Duration(uint64(extra)*spe))
 
@@ -138,22 +167,42 @@ func (r *testRunner) waitForChainStart() {
 	time.Sleep(time.Duration(params.BeaconConfig().GenesisDelay) * time.Second)
 	beaconLogFile, err := os.Open(path.Join(e2e.TestParams.LogPath, fmt.Sprintf(e2e.BeaconNodeLogFileName, 0)))
 	require.NoError(r.t, err)
+	defer func() { _ = beaconLogFile.Close() }()
 
 	r.t.Run("chain started", func(t *testing.T) {
 		require.NoError(t, helpers.WaitForTextInFile(beaconLogFile, "Chain started in sync service"), "Chain did not start")
 	})
+	r.postStartConfigure()
+}
+
+// postStartConfigure runs at the end of waitForChainStart to set up common runtime dependencies
+// like genesis state and configuration (fork schedule) setup.
+// It needs to run later because the genesis state cannot be correctly generated until after the
+// miner EL component finishes startup and sets the eth1block.
+func (r *testRunner) postStartConfigure() {
+	// set up genesis state with the same value it will have for components
+	gs, err := components.GenerateGenesis(r.t.Context())
+	if err != nil {
+		r.t.Fatal(errors.Wrap(err, "generate genesis")) // // lint:nopanic -- the test runner startup chain doesn't handle errors cleanly
+	}
+	r.genesis = gs
+	genesis.StoreStateDuringTest(r.t, gs)
+
+	// initialize genesis and fork schedule params in the test runner config to the same values they will have in the components
+	params.BeaconConfig().ApplyOptions(params.WithGenesisValidatorsRoot(bytesutil.ToBytes32(gs.GenesisValidatorsRoot())))
+	params.BeaconConfig().InitializeForkSchedule()
 }
 
 // runEvaluators executes assigned evaluators.
-func (r *testRunner) runEvaluators(conns []*grpc.ClientConn, tickingStartTime time.Time) error {
+func (r *testRunner) runEvaluators(ec *e2etypes.EvaluationContext, conns []*grpc.ClientConn, tickingStartTime time.Time) error {
 	t, config := r.t, r.config
 	secondsPerEpoch := uint64(params.BeaconConfig().SlotsPerEpoch.Mul(params.BeaconConfig().SecondsPerSlot))
 	ticker := helpers.NewEpochTicker(tickingStartTime, secondsPerEpoch)
 	for currentEpoch := range ticker.C() {
-		if config.EvalInterceptor(currentEpoch, conns) {
+		if config.EvalInterceptor(ec, currentEpoch, conns) {
 			continue
 		}
-		r.executeProvidedEvaluators(currentEpoch, conns, config.Evaluators)
+		r.executeProvidedEvaluators(ec, currentEpoch, conns, config.Evaluators)
 
 		if t.Failed() || currentEpoch >= config.EpochsToRun-1 {
 			ticker.Done()
@@ -177,15 +226,31 @@ func (r *testRunner) testDepositsAndTx(ctx context.Context, g *errgroup.Group,
 		if err := helpers.ComponentsStarted(ctx, requiredNodes); err != nil {
 			return fmt.Errorf("deposit check validator node requires beacon nodes to run: %w", err)
 		}
+		if err := helpers.ComponentsStarted(ctx, []e2etypes.ComponentRunner{r.depositor}); err != nil {
+			return errors.Wrap(err, "testDepositsAndTx unable to run, depositor did not Start")
+		}
 		go func() {
+			shouldStartTxGen := r.config.TestDeposits || r.config.TestFeature || r.config.UseBuilder
 			if r.config.TestDeposits {
 				log.Info("Running deposit tests")
-				err := components.SendAndMineDeposits(keystorePath, int(e2e.DepositCount), minGenesisActiveCount, false /* partial */)
+				// The validators with an index < minGenesisActiveCount all have deposits already from the chain start.
+				// Skip all of those chain start validators by seeking to minGenesisActiveCount in the validator list
+				// for further deposit testing.
+				err := r.depositor.SendAndMine(ctx, minGenesisActiveCount, int(e2e.DepositCount), e2etypes.PostGenesisDepositBatch, false)
 				if err != nil {
-					r.t.Fatal(err)
+					// prevent noisy panic if this goroutine exits after test cleanup
+					if r.t.Context().Err() == nil {
+						r.t.Error(errors.Wrap(err, "depositor.SendAndMine failed"))
+					}
+					return
 				}
 			}
-			r.testTxGeneration(ctx, g, keystorePath, []e2etypes.ComponentRunner{})
+			// Only generate background transactions when relevant for the test.
+			// When deposit testing is enabled, start after post-genesis deposit mining
+			// to avoid nonce contention on the shared miner account.
+			if shouldStartTxGen {
+				r.testTxGeneration(ctx, g, keystorePath, []e2etypes.ComponentRunner{})
+			}
 		}()
 		if r.config.TestDeposits {
 			return depositCheckValidator.Start(ctx)
@@ -195,7 +260,8 @@ func (r *testRunner) testDepositsAndTx(ctx context.Context, g *errgroup.Group,
 }
 
 func (r *testRunner) testTxGeneration(ctx context.Context, g *errgroup.Group, keystorePath string, requiredNodes []e2etypes.ComponentRunner) {
-	txGenerator := eth1.NewTransactionGenerator(keystorePath, r.config.Seed)
+	txGenerator := eth1.NewTransactionGenerator(keystorePath, r.config.Seed, r.config.UseLargeBlobs)
+	r.comHandler.txGen = txGenerator
 	g.Go(func() error {
 		if err := helpers.ComponentsStarted(ctx, requiredNodes); err != nil {
 			return fmt.Errorf("transaction generator requires eth1 nodes to be run: %w", err)
@@ -208,16 +274,16 @@ func (r *testRunner) waitForMatchingHead(ctx context.Context, timeout time.Durat
 	start := time.Now()
 	dctx, cancel := context.WithDeadline(ctx, start.Add(timeout))
 	defer cancel()
-	checkClient := service.NewBeaconChainClient(check)
-	refClient := service.NewBeaconChainClient(ref)
+	checkClient := eth.NewBeaconChainClient(check)
+	refClient := eth.NewBeaconChainClient(ref)
 	for {
 		select {
 		case <-dctx.Done():
-			// deadline ensures that the test eventually exits when beacon node fails to sync in a resonable timeframe
+			// deadline ensures that the test eventually exits when beacon node fails to sync in a reasonable timeframe
 			elapsed := time.Since(start)
 			return fmt.Errorf("deadline exceeded after %s waiting for known good block to appear in checkpoint-synced node", elapsed)
 		default:
-			cResp, err := checkClient.GetBlockRoot(ctx, &v1.BlockRequest{BlockId: []byte("head")})
+			cResp, err := checkClient.GetChainHead(ctx, &emptypb.Empty{})
 			if err != nil {
 				errStatus, ok := status.FromError(err)
 				// in the happy path we expect NotFound results until the node has synced
@@ -226,11 +292,11 @@ func (r *testRunner) waitForMatchingHead(ctx context.Context, timeout time.Durat
 				}
 				return fmt.Errorf("error requesting head from 'check' beacon node")
 			}
-			rResp, err := refClient.GetBlockRoot(ctx, &v1.BlockRequest{BlockId: []byte("head")})
+			rResp, err := refClient.GetChainHead(ctx, &emptypb.Empty{})
 			if err != nil {
 				return errors.Wrap(err, "unexpected error requesting head block root from 'ref' beacon node")
 			}
-			if bytesutil.ToBytes32(cResp.Data.Root) == bytesutil.ToBytes32(rResp.Data.Root) {
+			if bytesutil.ToBytes32(cResp.HeadBlockRoot) == bytesutil.ToBytes32(rResp.HeadBlockRoot) {
 				return nil
 			}
 		}
@@ -238,7 +304,6 @@ func (r *testRunner) waitForMatchingHead(ctx context.Context, timeout time.Durat
 }
 
 func (r *testRunner) testCheckpointSync(ctx context.Context, g *errgroup.Group, i int, conns []*grpc.ClientConn, bnAPI, enr, minerEnr string) error {
-	matchTimeout := 3 * time.Minute
 	ethNode := eth1.NewNode(i, minerEnr)
 	g.Go(func() error {
 		return ethNode.Start(ctx)
@@ -268,7 +333,7 @@ func (r *testRunner) testCheckpointSync(ctx context.Context, g *errgroup.Group, 
 		return err
 	}
 
-	flags := append([]string{}, r.config.BeaconFlags...)
+	flags := slices.Clone(r.config.BeaconFlags)
 	flags = append(flags, fmt.Sprintf("--checkpoint-sync-url=%s", bnAPI))
 	flags = append(flags, fmt.Sprintf("--genesis-beacon-api-url=%s", bnAPI))
 
@@ -287,7 +352,7 @@ func (r *testRunner) testCheckpointSync(ctx context.Context, g *errgroup.Group, 
 
 	// this is so that the syncEvaluators checks can run on the checkpoint sync'd node
 	conns = append(conns, c)
-	err = r.waitForMatchingHead(ctx, matchTimeout, c, conns[0])
+	err = r.waitForMatchingHead(ctx, syncMatchTimeout, c, conns[0])
 	if err != nil {
 		return err
 	}
@@ -295,7 +360,7 @@ func (r *testRunner) testCheckpointSync(ctx context.Context, g *errgroup.Group, 
 	syncEvaluators := []e2etypes.Evaluator{ev.FinishedSyncing, ev.AllNodesHaveSameHead}
 	for _, evaluator := range syncEvaluators {
 		r.t.Run(evaluator.Name, func(t *testing.T) {
-			assert.NoError(t, evaluator.Evaluation(conns...), "Evaluation failed for sync node")
+			assert.NoError(t, evaluator.Evaluation(nil, conns...), "Evaluation failed for sync node")
 		})
 	}
 	return nil
@@ -331,28 +396,23 @@ func (r *testRunner) testBeaconChainSync(ctx context.Context, g *errgroup.Group,
 	require.NoError(t, err, "Failed to dial")
 	conns = append(conns, syncConn)
 
-	// Sleep a second for every 4 blocks that need to be synced for the newly started node.
-	secondsPerEpoch := uint64(params.BeaconConfig().SlotsPerEpoch.Mul(params.BeaconConfig().SecondsPerSlot))
-	extraSecondsToSync := (config.EpochsToRun)*secondsPerEpoch + uint64(params.BeaconConfig().SlotsPerEpoch.Div(4).Mul(config.EpochsToRun))
-	waitForSync := tickingStartTime.Add(time.Duration(extraSecondsToSync) * time.Second)
-	time.Sleep(time.Until(waitForSync))
-
 	syncLogFile, err := os.Open(path.Join(e2e.TestParams.LogPath, fmt.Sprintf(e2e.BeaconNodeLogFileName, index)))
 	require.NoError(t, err)
+	defer func() { _ = syncLogFile.Close() }()
 	defer helpers.LogErrorOutput(t, syncLogFile, "beacon chain node", index)
-	t.Run("sync completed", func(t *testing.T) {
-		assert.NoError(t, helpers.WaitForTextInFile(syncLogFile, "Synced up to"), "Failed to sync")
-	})
-	if t.Failed() {
-		return errors.New("cannot sync beacon node")
+	if err := r.waitForMatchingHead(ctx, syncMatchTimeout, syncConn, conns[0]); err != nil {
+		return errors.Wrap(err, "cannot sync beacon node")
 	}
 
-	// Sleep a slot to make sure the synced state is made.
-	time.Sleep(time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second)
+	secondsPerEpoch := uint64(params.BeaconConfig().SlotsPerEpoch.Mul(params.BeaconConfig().SecondsPerSlot))
 	syncEvaluators := []e2etypes.Evaluator{ev.FinishedSyncing, ev.AllNodesHaveSameHead}
+	// Only execute in the middle of an epoch to prevent race conditions around slot 0.
+	ticker := helpers.NewEpochTicker(tickingStartTime, secondsPerEpoch)
+	<-ticker.C()
+	ticker.Done()
 	for _, evaluator := range syncEvaluators {
 		t.Run(evaluator.Name, func(t *testing.T) {
-			assert.NoError(t, evaluator.Evaluation(conns...), "Evaluation failed for sync node")
+			assert.NoError(t, evaluator.Evaluation(nil, conns...), "Evaluation failed for sync node")
 		})
 	}
 	return nil
@@ -381,20 +441,15 @@ func (r *testRunner) testDoppelGangerProtection(ctx context.Context) error {
 	if err := helpers.ComponentsStarted(ctx, []e2etypes.ComponentRunner{valNode}); err != nil {
 		return fmt.Errorf("validator not ready: %w", err)
 	}
-	logFile, err := os.Create(path.Join(e2e.TestParams.LogPath, fmt.Sprintf(e2e.ValidatorLogFileName, valIndex)))
+	logFile, err := os.Open(path.Join(e2e.TestParams.LogPath, fmt.Sprintf(e2e.ValidatorLogFileName, valIndex)))
 	if err != nil {
-		return fmt.Errorf("unable to open log file: %v", err)
+		return fmt.Errorf("unable to open log file: %w", err)
 	}
-	r.t.Run("doppelganger found", func(t *testing.T) {
-		assert.NoError(t, helpers.WaitForTextInFile(logFile, "Duplicate instances exists in the network for validator keys"), "Failed to carry out doppelganger check correctly")
-	})
-	if r.t.Failed() {
-		return errors.New("doppelganger was unable to be found")
+	defer func() { _ = logFile.Close() }()
+	if err := helpers.WaitForTextInFile(logFile, "Duplicate instances exists in the network for validator keys"); err != nil {
+		return errors.Wrap(err, "doppelganger was unable to be found")
 	}
-	// Expect an abrupt exit for the validator client.
-	if err := g.Wait(); err == nil || !strings.Contains(err.Error(), errGeneralCode) {
-		return fmt.Errorf("wanted an error of %s but received %v", errGeneralCode, err)
-	}
+	require.NoError(r.t, g.Wait())
 	return nil
 }
 
@@ -412,6 +467,8 @@ func (r *testRunner) defaultEndToEndRun() error {
 	if err := helpers.ComponentsStarted(ctxAllNodesReady, r.comHandler.required()); err != nil {
 		return errors.Wrap(err, "components take too long to start")
 	}
+
+	r.comHandler.printPIDs(t.Logf)
 
 	// Since defer unwraps in LIFO order, parent context will be closed only after logs are written.
 	defer helpers.LogOutput(t)
@@ -444,7 +501,11 @@ func (r *testRunner) defaultEndToEndRun() error {
 		return errors.New("incorrect component type")
 	}
 
-	r.testDepositsAndTx(ctx, g, eth1Miner.KeystorePath(), []e2etypes.ComponentRunner{beaconNodes})
+	keypath, err := e2e.TestParams.Paths.MinerKeyPath()
+	if err != nil {
+		return errors.Wrap(err, "error getting miner key path from bazel static files in defaultEndToEndRun")
+	}
+	r.testDepositsAndTx(ctx, g, keypath, []e2etypes.ComponentRunner{beaconNodes})
 
 	// Create GRPC connection to beacon nodes.
 	conns, closeConns, err := helpers.NewLocalConnections(ctx, e2e.TestParams.BeaconNodeCount)
@@ -453,13 +514,27 @@ func (r *testRunner) defaultEndToEndRun() error {
 
 	// Calculate genesis time.
 	nodeClient := eth.NewNodeClient(conns[0])
-	genesis, err := nodeClient.GetGenesis(context.Background(), &emptypb.Empty{})
+	genesis, err := nodeClient.GetGenesis(t.Context(), &emptypb.Empty{})
 	require.NoError(t, err)
-	tickingStartTime := helpers.EpochTickerStartTime(genesis)
+	tickingStartTime := helpers.EpochTickerStartTime(time.Unix(genesis.GenesisTime.Seconds, 0))
 
+	ec := e2etypes.NewEvaluationContext(r.depositor.History())
 	// Run assigned evaluators.
-	if err := r.runEvaluators(conns, tickingStartTime); err != nil {
+	if err := r.runEvaluators(ec, conns, tickingStartTime); err != nil {
 		return errors.Wrap(err, "one or more evaluators failed")
+	}
+	// Test execution request processing in electra.
+	if r.config.TestDeposits && params.ElectraEnabled() {
+		if err := r.comHandler.txGen.Pause(); err != nil {
+			r.t.Error(err)
+		}
+		err = r.depositor.SendAndMineByBatch(ctx, int(params.BeaconConfig().MinGenesisActiveValidatorCount)+int(e2e.DepositCount), int(e2e.PostElectraDepositCount), int(params.BeaconConfig().MaxDepositRequestsPerPayload), e2etypes.PostElectraDepositBatch, false)
+		if err != nil {
+			r.t.Error(err)
+		}
+		if err := r.comHandler.txGen.Resume(); err != nil {
+			r.t.Error(err)
+		}
 	}
 
 	index := e2e.TestParams.BeaconNodeCount + e2e.TestParams.LighthouseBeaconNodeCount
@@ -479,17 +554,16 @@ func (r *testRunner) defaultEndToEndRun() error {
 		if err := r.testCheckpointSync(ctx, g, index, conns, httpEndpoints[0], benr, menr); err != nil {
 			return errors.Wrap(err, "checkpoint sync test failed")
 		}
-		index += 1
 	}
 
 	if config.ExtraEpochs > 0 {
-		if err := r.waitExtra(ctx, types.Epoch(config.EpochsToRun+config.ExtraEpochs), conns[0], types.Epoch(config.ExtraEpochs)); err != nil {
+		if err := r.waitExtra(ctx, primitives.Epoch(config.EpochsToRun+config.ExtraEpochs), conns[0], primitives.Epoch(config.ExtraEpochs)); err != nil {
 			return errors.Wrap(err, "error while waiting for ExtraEpochs")
 		}
 		syncEvaluators := []e2etypes.Evaluator{ev.FinishedSyncing, ev.AllNodesHaveSameHead}
 		for _, evaluator := range syncEvaluators {
 			t.Run(evaluator.Name, func(t *testing.T) {
-				assert.NoError(t, evaluator.Evaluation(conns...), "Evaluation failed for sync node")
+				assert.NoError(t, evaluator.Evaluation(nil, conns...), "Evaluation failed for sync node")
 			})
 		}
 	}
@@ -511,6 +585,8 @@ func (r *testRunner) scenarioRun() error {
 		return errors.Wrap(err, "components take too long to start")
 	}
 
+	r.comHandler.printPIDs(t.Logf)
+
 	// Since defer unwraps in LIFO order, parent context will be closed only after logs are written.
 	defer helpers.LogOutput(t)
 	if config.UsePprof {
@@ -525,6 +601,11 @@ func (r *testRunner) scenarioRun() error {
 	// Blocking, wait period varies depending on number of validators.
 	r.waitForChainStart()
 
+	keypath, err := e2e.TestParams.Paths.MinerKeyPath()
+	require.NoError(t, err, "error getting miner key path from bazel static files in defaultEndToEndRun")
+
+	r.testTxGeneration(ctx, r.comHandler.group, keypath, []e2etypes.ComponentRunner{})
+
 	// Create GRPC connection to beacon nodes.
 	conns, closeConns, err := helpers.NewLocalConnections(ctx, e2e.TestParams.BeaconNodeCount)
 	require.NoError(t, err, "Cannot create local connections")
@@ -532,30 +613,32 @@ func (r *testRunner) scenarioRun() error {
 
 	// Calculate genesis time.
 	nodeClient := eth.NewNodeClient(conns[0])
-	genesis, err := nodeClient.GetGenesis(context.Background(), &emptypb.Empty{})
+	genesis, err := nodeClient.GetGenesis(t.Context(), &emptypb.Empty{})
 	require.NoError(t, err)
-	tickingStartTime := helpers.EpochTickerStartTime(genesis)
+	tickingStartTime := helpers.EpochTickerStartTime(time.Unix(genesis.GenesisTime.Seconds, 0))
 
+	ec := e2etypes.NewEvaluationContext(r.depositor.History())
 	// Run assigned evaluators.
-	return r.runEvaluators(conns, tickingStartTime)
+	return r.runEvaluators(ec, conns, tickingStartTime)
 }
+
 func (r *testRunner) addEvent(ev func() error) {
 	r.comHandler.group.Go(ev)
 }
 
-func (r *testRunner) executeProvidedEvaluators(currentEpoch uint64, conns []*grpc.ClientConn, evals []e2etypes.Evaluator) {
+func (r *testRunner) executeProvidedEvaluators(ec *e2etypes.EvaluationContext, currentEpoch uint64, conns []*grpc.ClientConn, evals []e2etypes.Evaluator) {
 	wg := new(sync.WaitGroup)
 	for _, eval := range evals {
 		// Fix reference to evaluator as it will be running
 		// in a separate goroutine.
 		evaluator := eval
 		// Only run if the policy says so.
-		if !evaluator.Policy(types.Epoch(currentEpoch)) {
+		if !evaluator.Policy(primitives.Epoch(currentEpoch)) {
 			continue
 		}
 		wg.Add(1)
 		go r.t.Run(fmt.Sprintf(evaluator.Name, currentEpoch), func(t *testing.T) {
-			err := evaluator.Evaluation(conns...)
+			err := evaluator.Evaluation(ec, conns...)
 			assert.NoError(t, err, "Evaluation failed for epoch %d: %v", currentEpoch, err)
 			wg.Done()
 		})
@@ -568,30 +651,45 @@ func (r *testRunner) executeProvidedEvaluators(currentEpoch uint64, conns []*grp
 // Along with that we will also take a single lighthouse node and its validator offline.
 // After 1 epoch we will then attempt to bring it online again.
 //
-//
 // 2) Then we will start testing optimistic sync by engaging our engine proxy.
 // After the proxy has been sending `SYNCING` responses to the beacon node, we
 // will test this with our optimistic sync evaluator to ensure everything works
 // as expected.
-func (r *testRunner) multiScenarioMulticlient(epoch uint64, conns []*grpc.ClientConn) bool {
+func (r *testRunner) multiScenarioMulticlient(ec *e2etypes.EvaluationContext, epoch uint64, conns []*grpc.ClientConn) bool {
 	type ForkchoiceUpdatedResponse struct {
 		Status    *enginev1.PayloadStatus  `json:"payloadStatus"`
 		PayloadId *enginev1.PayloadIDBytes `json:"payloadId"`
 	}
-	switch epoch {
-	case 9:
+	lastForkEpoch := params.LastForkEpoch()
+	freezeStartEpoch := lastForkEpoch + 1
+	freezeEndEpoch := lastForkEpoch + 2
+	optimisticStartEpoch := lastForkEpoch + 6
+	optimisticEndEpoch := lastForkEpoch + 7
+	recoveryEpochStart, recoveryEpochEnd := lastForkEpoch+3, lastForkEpoch+4
+	secondRecoveryEpochStart, secondRecoveryEpochEnd := lastForkEpoch+8, lastForkEpoch+9
+
+	newPayloadMethod := "engine_newPayloadV4"
+	forkChoiceUpdatedMethod := "engine_forkchoiceUpdatedV3"
+	//  Fallback if Electra is not set.
+	if params.BeaconConfig().ElectraForkEpoch == math.MaxUint64 {
+		newPayloadMethod = "engine_newPayloadV3"
+		forkChoiceUpdatedMethod = "engine_forkchoiceUpdatedV3"
+	}
+
+	switch primitives.Epoch(epoch) {
+	case freezeStartEpoch:
 		require.NoError(r.t, r.comHandler.beaconNodes.PauseAtIndex(0))
 		require.NoError(r.t, r.comHandler.validatorNodes.PauseAtIndex(0))
 		return true
-	case 10:
+	case freezeEndEpoch:
 		require.NoError(r.t, r.comHandler.beaconNodes.ResumeAtIndex(0))
 		require.NoError(r.t, r.comHandler.validatorNodes.ResumeAtIndex(0))
 		return true
-	case 14:
+	case optimisticStartEpoch:
 		// Set it for prysm beacon node.
 		component, err := r.comHandler.eth1Proxy.ComponentAtIndex(0)
 		require.NoError(r.t, err)
-		component.(e2etypes.EngineProxy).AddRequestInterceptor("engine_newPayloadV1", func() interface{} {
+		component.(e2etypes.EngineProxy).AddRequestInterceptor(newPayloadMethod, func() any {
 			return &enginev1.PayloadStatus{
 				Status:          enginev1.PayloadStatus_SYNCING,
 				LatestValidHash: make([]byte, 32),
@@ -602,7 +700,7 @@ func (r *testRunner) multiScenarioMulticlient(epoch uint64, conns []*grpc.Client
 		// Set it for lighthouse beacon node.
 		component, err = r.comHandler.eth1Proxy.ComponentAtIndex(2)
 		require.NoError(r.t, err)
-		component.(e2etypes.EngineProxy).AddRequestInterceptor("engine_newPayloadV1", func() interface{} {
+		component.(e2etypes.EngineProxy).AddRequestInterceptor(newPayloadMethod, func() any {
 			return &enginev1.PayloadStatus{
 				Status:          enginev1.PayloadStatus_SYNCING,
 				LatestValidHash: make([]byte, 32),
@@ -611,7 +709,7 @@ func (r *testRunner) multiScenarioMulticlient(epoch uint64, conns []*grpc.Client
 			return true
 		})
 
-		component.(e2etypes.EngineProxy).AddRequestInterceptor("engine_forkchoiceUpdatedV1", func() interface{} {
+		component.(e2etypes.EngineProxy).AddRequestInterceptor(forkChoiceUpdatedMethod, func() any {
 			return &ForkchoiceUpdatedResponse{
 				Status: &enginev1.PayloadStatus{
 					Status:          enginev1.PayloadStatus_SYNCING,
@@ -623,36 +721,36 @@ func (r *testRunner) multiScenarioMulticlient(epoch uint64, conns []*grpc.Client
 			return true
 		})
 		return true
-	case 15:
-		r.executeProvidedEvaluators(epoch, []*grpc.ClientConn{conns[0]}, []e2etypes.Evaluator{
-			ev.OptimisticSyncEnabled,
-		})
+	case optimisticEndEpoch:
+		evs := []e2etypes.Evaluator{ev.OptimisticSyncEnabled}
+		r.executeProvidedEvaluators(ec, epoch, []*grpc.ClientConn{conns[0]}, evs)
 		// Disable Interceptor
 		component, err := r.comHandler.eth1Proxy.ComponentAtIndex(0)
 		require.NoError(r.t, err)
 		engineProxy, ok := component.(e2etypes.EngineProxy)
 		require.Equal(r.t, true, ok)
-		engineProxy.RemoveRequestInterceptor("engine_newPayloadV1")
-		engineProxy.ReleaseBackedUpRequests("engine_newPayloadV1")
+		engineProxy.RemoveRequestInterceptor(newPayloadMethod)
+		engineProxy.ReleaseBackedUpRequests(newPayloadMethod)
 
 		// Remove for lighthouse too
 		component, err = r.comHandler.eth1Proxy.ComponentAtIndex(2)
 		require.NoError(r.t, err)
 		engineProxy, ok = component.(e2etypes.EngineProxy)
 		require.Equal(r.t, true, ok)
-		engineProxy.RemoveRequestInterceptor("engine_newPayloadV1")
-		engineProxy.RemoveRequestInterceptor("engine_forkchoiceUpdatedV1")
-		engineProxy.ReleaseBackedUpRequests("engine_newPayloadV1")
+		engineProxy.RemoveRequestInterceptor(newPayloadMethod)
+		engineProxy.RemoveRequestInterceptor(forkChoiceUpdatedMethod)
+		engineProxy.ReleaseBackedUpRequests(newPayloadMethod)
 
 		return true
-	case 11, 12, 16, 17:
+	case recoveryEpochStart, recoveryEpochEnd,
+		secondRecoveryEpochStart, secondRecoveryEpochEnd:
 		// Allow 2 epochs for the network to finalize again.
 		return true
 	}
 	return false
 }
 
-func (r *testRunner) eeOffline(epoch uint64, _ []*grpc.ClientConn) bool {
+func (r *testRunner) eeOffline(_ *e2etypes.EvaluationContext, epoch uint64, _ []*grpc.ClientConn) bool {
 	switch epoch {
 	case 9:
 		require.NoError(r.t, r.comHandler.eth1Miner.Pause())
@@ -678,28 +776,45 @@ func (r *testRunner) eeOffline(epoch uint64, _ []*grpc.ClientConn) bool {
 // After the proxy has been sending `SYNCING` responses to the beacon node, we
 // will test this with our optimistic sync evaluator to ensure everything works
 // as expected.
-func (r *testRunner) multiScenario(epoch uint64, conns []*grpc.ClientConn) bool {
-	switch epoch {
-	case 9:
+func (r *testRunner) multiScenario(ec *e2etypes.EvaluationContext, epoch uint64, conns []*grpc.ClientConn) bool {
+	lastForkEpoch := params.LastForkEpoch()
+	freezeStartEpoch := lastForkEpoch + 1
+	freezeEndEpoch := lastForkEpoch + 2
+	valOfflineStartEpoch := lastForkEpoch + 6
+	valOfflineEndEpoch := lastForkEpoch + 7
+	optimisticStartEpoch := lastForkEpoch + 11
+	optimisticEndEpoch := lastForkEpoch + 12
+
+	recoveryEpochStart, recoveryEpochEnd := lastForkEpoch+3, lastForkEpoch+4
+	secondRecoveryEpochStart, secondRecoveryEpochEnd := lastForkEpoch+8, lastForkEpoch+9
+	thirdRecoveryEpochStart, thirdRecoveryEpochEnd := lastForkEpoch+13, lastForkEpoch+14
+
+	newPayloadMethod := "engine_newPayloadV4"
+	//  Fallback if Electra is not set.
+	if params.BeaconConfig().ElectraForkEpoch == math.MaxUint64 {
+		newPayloadMethod = "engine_newPayloadV3"
+	}
+	switch primitives.Epoch(epoch) {
+	case freezeStartEpoch:
 		require.NoError(r.t, r.comHandler.beaconNodes.PauseAtIndex(0))
 		require.NoError(r.t, r.comHandler.validatorNodes.PauseAtIndex(0))
 		return true
-	case 10:
+	case freezeEndEpoch:
 		require.NoError(r.t, r.comHandler.beaconNodes.ResumeAtIndex(0))
 		require.NoError(r.t, r.comHandler.validatorNodes.ResumeAtIndex(0))
 		return true
-	case 14:
+	case valOfflineStartEpoch:
 		require.NoError(r.t, r.comHandler.validatorNodes.PauseAtIndex(0))
 		require.NoError(r.t, r.comHandler.validatorNodes.PauseAtIndex(1))
 		return true
-	case 15:
+	case valOfflineEndEpoch:
 		require.NoError(r.t, r.comHandler.validatorNodes.ResumeAtIndex(0))
 		require.NoError(r.t, r.comHandler.validatorNodes.ResumeAtIndex(1))
 		return true
-	case 19:
+	case optimisticStartEpoch:
 		component, err := r.comHandler.eth1Proxy.ComponentAtIndex(0)
 		require.NoError(r.t, err)
-		component.(e2etypes.EngineProxy).AddRequestInterceptor("engine_newPayloadV1", func() interface{} {
+		component.(e2etypes.EngineProxy).AddRequestInterceptor(newPayloadMethod, func() any {
 			return &enginev1.PayloadStatus{
 				Status:          enginev1.PayloadStatus_SYNCING,
 				LatestValidHash: make([]byte, 32),
@@ -708,20 +823,21 @@ func (r *testRunner) multiScenario(epoch uint64, conns []*grpc.ClientConn) bool 
 			return true
 		})
 		return true
-	case 20:
-		r.executeProvidedEvaluators(epoch, []*grpc.ClientConn{conns[0]}, []e2etypes.Evaluator{
-			ev.OptimisticSyncEnabled,
-		})
+	case optimisticEndEpoch:
+		evs := []e2etypes.Evaluator{ev.OptimisticSyncEnabled}
+		r.executeProvidedEvaluators(ec, epoch, []*grpc.ClientConn{conns[0]}, evs)
 		// Disable Interceptor
 		component, err := r.comHandler.eth1Proxy.ComponentAtIndex(0)
 		require.NoError(r.t, err)
 		engineProxy, ok := component.(e2etypes.EngineProxy)
 		require.Equal(r.t, true, ok)
-		engineProxy.RemoveRequestInterceptor("engine_newPayloadV1")
-		engineProxy.ReleaseBackedUpRequests("engine_newPayloadV1")
+		engineProxy.RemoveRequestInterceptor(newPayloadMethod)
+		engineProxy.ReleaseBackedUpRequests(newPayloadMethod)
 
 		return true
-	case 11, 12, 16, 17, 21, 22:
+	case recoveryEpochStart, recoveryEpochEnd,
+		secondRecoveryEpochStart, secondRecoveryEpochEnd,
+		thirdRecoveryEpochStart, thirdRecoveryEpochEnd:
 		// Allow 2 epochs for the network to finalize again.
 		return true
 	}
@@ -729,6 +845,6 @@ func (r *testRunner) multiScenario(epoch uint64, conns []*grpc.ClientConn) bool 
 }
 
 // All Epochs are valid.
-func defaultInterceptor(_ uint64, _ []*grpc.ClientConn) bool {
+func defaultInterceptor(_ *e2etypes.EvaluationContext, _ uint64, _ []*grpc.ClientConn) bool {
 	return false
 }

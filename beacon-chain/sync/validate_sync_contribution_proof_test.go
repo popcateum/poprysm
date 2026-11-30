@@ -6,42 +6,44 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OffchainLabs/go-bitfield"
+	mockChain "github.com/OffchainLabs/prysm/v7/beacon-chain/blockchain/testing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/altair"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/feed"
+	opfeed "github.com/OffchainLabs/prysm/v7/beacon-chain/core/feed/operation"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/signing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/transition"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/db"
+	testingdb "github.com/OffchainLabs/prysm/v7/beacon-chain/db/testing"
+	doublylinkedtree "github.com/OffchainLabs/prysm/v7/beacon-chain/forkchoice/doubly-linked-tree"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/p2p"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/p2p/encoder"
+	mockp2p "github.com/OffchainLabs/prysm/v7/beacon-chain/p2p/testing"
+	p2ptypes "github.com/OffchainLabs/prysm/v7/beacon-chain/p2p/types"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/startup"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state/stategen"
+	mockSync "github.com/OffchainLabs/prysm/v7/beacon-chain/sync/initial-sync/testing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/verification"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/blocks"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
+	"github.com/OffchainLabs/prysm/v7/time/slots"
 	"github.com/golang/snappy"
 	pubsub "github.com/libp2p/go-libp2p-pubsub"
 	pubsubpb "github.com/libp2p/go-libp2p-pubsub/pb"
 	"github.com/libp2p/go-libp2p/core/peer"
-	"github.com/prysmaticlabs/go-bitfield"
-	mockChain "github.com/prysmaticlabs/prysm/v3/beacon-chain/blockchain/testing"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/altair"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/feed"
-	opfeed "github.com/prysmaticlabs/prysm/v3/beacon-chain/core/feed/operation"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/signing"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/transition"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/db"
-	testingdb "github.com/prysmaticlabs/prysm/v3/beacon-chain/db/testing"
-	doublylinkedtree "github.com/prysmaticlabs/prysm/v3/beacon-chain/forkchoice/doubly-linked-tree"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/encoder"
-	mockp2p "github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/testing"
-	p2ptypes "github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/types"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/state"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/state/stategen"
-	mockSync "github.com/prysmaticlabs/prysm/v3/beacon-chain/sync/initial-sync/testing"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/blocks"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
-	"github.com/prysmaticlabs/prysm/v3/time/slots"
 )
 
 func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 	database := testingdb.SetupDB(t)
-	headRoot, keys := fillUpBlocksAndState(context.Background(), t, database)
+	headRoot, keys := fillUpBlocksAndState(t.Context(), t, database)
 	defaultTopic := p2p.SyncContributionAndProofSubnetTopicFormat
 	defaultTopic = fmt.Sprintf(defaultTopic, []byte{0xAB, 0x00, 0xCC, 0x9E})
 	defaultTopic = defaultTopic + "/" + encoder.ProtocolSuffixSSZSnappy
@@ -49,38 +51,36 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 		Genesis:        time.Now(),
 		ValidatorsRoot: [32]byte{'A'},
 	}
-	emptySig := [96]byte{}
+	var emptySig [96]byte
 	type args struct {
-		ctx   context.Context
 		pid   peer.ID
 		msg   *ethpb.SignedContributionAndProof
 		topic string
 	}
 	tests := []struct {
 		name     string
-		svc      *Service
-		setupSvc func(s *Service, msg *ethpb.SignedContributionAndProof) *Service
+		svcopts  []Option
+		setupSvc func(s *Service, msg *ethpb.SignedContributionAndProof) (*Service, *startup.Clock)
+		clock    *startup.Clock
 		args     args
 		want     pubsub.ValidationResult
 	}{
 		{
 			name: "Is syncing",
-			svc: NewService(context.Background(),
+			svcopts: []Option{
 				WithP2P(mockp2p.NewTestP2P(t)),
 				WithInitialSync(&mockSync.Sync{IsSyncing: true}),
 				WithChainService(chainService),
-				WithStateNotifier(chainService.StateNotifier()),
 				WithOperationNotifier(chainService.OperationNotifier()),
-			),
-			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) *Service {
+			},
+			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) (*Service, *startup.Clock) {
 				s.cfg.stateGen = stategen.New(database, doublylinkedtree.New())
 				msg.Message.Contribution.BlockRoot = headRoot[:]
 				s.cfg.beaconDB = database
 				s.initCaches()
-				return s
+				return s, startup.NewClock(time.Now(), [32]byte{})
 			},
 			args: args{
-				ctx:   context.Background(),
 				pid:   "random",
 				topic: "junk",
 				msg: &ethpb.SignedContributionAndProof{
@@ -101,22 +101,20 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 		},
 		{
 			name: "Bad Topic",
-			svc: NewService(context.Background(),
+			svcopts: []Option{
 				WithP2P(mockp2p.NewTestP2P(t)),
 				WithInitialSync(&mockSync.Sync{IsSyncing: false}),
 				WithChainService(chainService),
-				WithStateNotifier(chainService.StateNotifier()),
 				WithOperationNotifier(chainService.OperationNotifier()),
-			),
-			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) *Service {
+			},
+			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) (*Service, *startup.Clock) {
 				s.cfg.stateGen = stategen.New(database, doublylinkedtree.New())
 				msg.Message.Contribution.BlockRoot = headRoot[:]
 				s.cfg.beaconDB = database
 				s.initCaches()
-				return s
+				return s, startup.NewClock(time.Now(), [32]byte{})
 			},
 			args: args{
-				ctx:   context.Background(),
 				pid:   "random",
 				topic: "junk",
 				msg: &ethpb.SignedContributionAndProof{
@@ -137,21 +135,19 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 		},
 		{
 			name: "Future Slot Message",
-			svc: NewService(context.Background(),
+			svcopts: []Option{
 				WithP2P(mockp2p.NewTestP2P(t)),
 				WithInitialSync(&mockSync.Sync{IsSyncing: false}),
 				WithChainService(chainService),
-				WithStateNotifier(chainService.StateNotifier()),
 				WithOperationNotifier(chainService.OperationNotifier()),
-			),
-			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) *Service {
+			},
+			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) (*Service, *startup.Clock) {
 				s.cfg.stateGen = stategen.New(database, doublylinkedtree.New())
 				s.cfg.beaconDB = database
 				s.initCaches()
-				return s
+				return s, startup.NewClock(time.Now(), [32]byte{})
 			},
 			args: args{
-				ctx:   context.Background(),
 				pid:   "random",
 				topic: defaultTopic,
 				msg: &ethpb.SignedContributionAndProof{
@@ -172,29 +168,27 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 		},
 		{
 			name: "Already Seen Message",
-			svc: NewService(context.Background(),
+			svcopts: []Option{
 				WithP2P(mockp2p.NewTestP2P(t)),
 				WithInitialSync(&mockSync.Sync{IsSyncing: false}),
 				WithChainService(chainService),
-				WithStateNotifier(chainService.StateNotifier()),
 				WithOperationNotifier(chainService.OperationNotifier()),
-			),
-			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) *Service {
+			},
+			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) (*Service, *startup.Clock) {
 				s.cfg.stateGen = stategen.New(database, doublylinkedtree.New())
 				s.cfg.beaconDB = database
 				s.initCaches()
 				s.cfg.chain = &mockChain.ChainService{
-					ValidatorsRoot: [32]byte{'A'},
-					Genesis:        time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot)),
+					Genesis: time.Now(),
 				}
 				msg.Message.Contribution.BlockRoot = headRoot[:]
 				msg.Message.Contribution.AggregationBits.SetBitAt(1, true)
 
 				s.setSyncContributionIndexSlotSeen(1, 1, 1)
-				return s
+				gt := time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot))
+				return s, startup.NewClock(gt, [32]byte{'A'})
 			},
 			args: args{
-				ctx:   context.Background(),
 				pid:   "random",
 				topic: defaultTopic,
 				msg: &ethpb.SignedContributionAndProof{
@@ -215,29 +209,27 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 		},
 		{
 			name: "Invalid Subcommittee Index",
-			svc: NewService(context.Background(),
+			svcopts: []Option{
 				WithP2P(mockp2p.NewTestP2P(t)),
 				WithInitialSync(&mockSync.Sync{IsSyncing: false}),
 				WithChainService(chainService),
-				WithStateNotifier(chainService.StateNotifier()),
 				WithOperationNotifier(chainService.OperationNotifier()),
-			),
-			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) *Service {
+			},
+			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) (*Service, *startup.Clock) {
 				s.cfg.stateGen = stategen.New(database, doublylinkedtree.New())
 				s.cfg.beaconDB = database
 				s.initCaches()
 				s.cfg.chain = &mockChain.ChainService{
-					ValidatorsRoot: [32]byte{'A'},
-					Genesis:        time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot)),
+					Genesis: time.Now(),
 				}
 				msg.Message.Contribution.BlockRoot = headRoot[:]
 				msg.Message.Contribution.AggregationBits.SetBitAt(1, true)
 				msg.Message.Contribution.SubcommitteeIndex = 20
 
-				return s
+				gt := time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot))
+				return s, startup.NewClock(gt, [32]byte{'A'})
 			},
 			args: args{
-				ctx:   context.Background(),
 				pid:   "random",
 				topic: defaultTopic,
 				msg: &ethpb.SignedContributionAndProof{
@@ -258,30 +250,28 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 		},
 		{
 			name: "Invalid Selection Proof",
-			svc: NewService(context.Background(),
+			svcopts: []Option{
 				WithP2P(mockp2p.NewTestP2P(t)),
 				WithInitialSync(&mockSync.Sync{IsSyncing: false}),
 				WithChainService(chainService),
-				WithStateNotifier(chainService.StateNotifier()),
 				WithOperationNotifier(chainService.OperationNotifier()),
-			),
-			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) *Service {
+			},
+			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) (*Service, *startup.Clock) {
 				s.cfg.stateGen = stategen.New(database, doublylinkedtree.New())
 				s.cfg.beaconDB = database
 				s.initCaches()
 				s.cfg.chain = &mockChain.ChainService{
-					ValidatorsRoot: [32]byte{'A'},
-					Genesis:        time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot)),
+					Genesis: time.Now(),
 				}
 				msg.Message.Contribution.BlockRoot = headRoot[:]
 				incorrectProof := [96]byte{0xBB}
 				msg.Message.SelectionProof = incorrectProof[:]
 				msg.Message.Contribution.AggregationBits.SetBitAt(1, true)
 
-				return s
+				gt := time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot))
+				return s, startup.NewClock(gt, [32]byte{'A'})
 			},
 			args: args{
-				ctx:   context.Background(),
 				pid:   "random",
 				topic: defaultTopic,
 				msg: &ethpb.SignedContributionAndProof{
@@ -302,33 +292,31 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 		},
 		{
 			name: "Invalid Aggregator",
-			svc: NewService(context.Background(),
+			svcopts: []Option{
 				WithP2P(mockp2p.NewTestP2P(t)),
 				WithInitialSync(&mockSync.Sync{IsSyncing: false}),
 				WithChainService(chainService),
-				WithStateNotifier(chainService.StateNotifier()),
 				WithOperationNotifier(chainService.OperationNotifier()),
-			),
-			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) *Service {
+			},
+			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) (*Service, *startup.Clock) {
 				s.cfg.stateGen = stategen.New(database, doublylinkedtree.New())
 				s.cfg.beaconDB = database
 				s.initCaches()
 				s.cfg.chain = &mockChain.ChainService{
-					ValidatorsRoot: [32]byte{'A'},
-					Genesis:        time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot)),
+					Genesis: time.Now(),
 				}
 				msg.Message.Contribution.BlockRoot = headRoot[:]
-				hState, err := database.State(context.Background(), headRoot)
+				hState, err := database.State(t.Context(), headRoot)
 				assert.NoError(t, err)
 				sc, err := hState.CurrentSyncCommittee()
 				assert.NoError(t, err)
 				for i := uint64(0); i < params.BeaconConfig().SyncCommitteeSubnetCount; i++ {
-					coms, err := altair.SyncSubCommitteePubkeys(sc, types.CommitteeIndex(i))
+					coms, err := altair.SyncSubCommitteePubkeys(sc, primitives.CommitteeIndex(i))
 					assert.NoError(t, err)
 					for _, p := range coms {
 						idx, ok := hState.ValidatorIndexByPubkey(bytesutil.ToBytes48(p))
 						assert.Equal(t, true, ok)
-						rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), types.CommitteeIndex(i))
+						rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), primitives.CommitteeIndex(i))
 						assert.NoError(t, err)
 						sig := keys[idx].Sign(rt[:])
 						isAggregator, err := altair.IsSyncCommitteeAggregator(sig.Marshal())
@@ -340,10 +328,10 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 					}
 				}
 				msg.Message.Contribution.AggregationBits.SetBitAt(1, true)
-				return s
+				gt := time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot))
+				return s, startup.NewClock(gt, [32]byte{'A'})
 			},
 			args: args{
-				ctx:   context.Background(),
 				pid:   "random",
 				topic: defaultTopic,
 				msg: &ethpb.SignedContributionAndProof{
@@ -364,28 +352,27 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 		},
 		{
 			name: "Failed Selection Proof Verification ",
-			svc: NewService(context.Background(),
+			svcopts: []Option{
 				WithP2P(mockp2p.NewTestP2P(t)),
 				WithInitialSync(&mockSync.Sync{IsSyncing: false}),
 				WithChainService(chainService),
-				WithStateNotifier(chainService.StateNotifier()),
 				WithOperationNotifier(chainService.OperationNotifier()),
-			),
-			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) *Service {
+			},
+			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) (*Service, *startup.Clock) {
 				s.cfg.stateGen = stategen.New(database, doublylinkedtree.New())
 				s.cfg.beaconDB = database
 				msg.Message.Contribution.BlockRoot = headRoot[:]
-				hState, err := database.State(context.Background(), headRoot)
+				hState, err := database.State(t.Context(), headRoot)
 				assert.NoError(t, err)
 				sc, err := hState.CurrentSyncCommittee()
 				assert.NoError(t, err)
 				for i := uint64(0); i < params.BeaconConfig().SyncCommitteeSubnetCount; i++ {
-					coms, err := altair.SyncSubCommitteePubkeys(sc, types.CommitteeIndex(i))
+					coms, err := altair.SyncSubCommitteePubkeys(sc, primitives.CommitteeIndex(i))
 					assert.NoError(t, err)
 					for _, p := range coms {
 						idx, ok := hState.ValidatorIndexByPubkey(bytesutil.ToBytes48(p))
 						assert.Equal(t, true, ok)
-						rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), types.CommitteeIndex(i))
+						rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), primitives.CommitteeIndex(i))
 						assert.NoError(t, err)
 						sig := keys[idx].Sign(rt[:])
 						isAggregator, err := altair.IsSyncCommitteeAggregator(sig.Marshal())
@@ -398,17 +385,16 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 				}
 				subCommitteeSize := params.BeaconConfig().SyncCommitteeSize / params.BeaconConfig().SyncCommitteeSubnetCount
 				s.cfg.chain = &mockChain.ChainService{
-					ValidatorsRoot:       [32]byte{'A'},
-					Genesis:              time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot)),
-					SyncCommitteeIndices: []types.CommitteeIndex{types.CommitteeIndex(msg.Message.Contribution.SubcommitteeIndex * subCommitteeSize)},
+					Genesis:              time.Now(),
+					SyncCommitteeIndices: []primitives.CommitteeIndex{primitives.CommitteeIndex(msg.Message.Contribution.SubcommitteeIndex * subCommitteeSize)},
 				}
 				msg.Message.Contribution.AggregationBits.SetBitAt(1, true)
 
 				s.initCaches()
-				return s
+				gt := time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot))
+				return s, startup.NewClock(gt, [32]byte{'A'})
 			},
 			args: args{
-				ctx:   context.Background(),
 				pid:   "random",
 				topic: defaultTopic,
 				msg: &ethpb.SignedContributionAndProof{
@@ -429,30 +415,29 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 		},
 		{
 			name: "Invalid Proof Signature",
-			svc: NewService(context.Background(),
+			svcopts: []Option{
 				WithP2P(mockp2p.NewTestP2P(t)),
 				WithInitialSync(&mockSync.Sync{IsSyncing: false}),
 				WithChainService(chainService),
-				WithStateNotifier(chainService.StateNotifier()),
 				WithOperationNotifier(chainService.OperationNotifier()),
-			),
-			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) *Service {
+			},
+			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) (*Service, *startup.Clock) {
 				s.cfg.stateGen = stategen.New(database, doublylinkedtree.New())
 				s.cfg.beaconDB = database
 				s.cfg.chain = chainService
 				msg.Message.Contribution.BlockRoot = headRoot[:]
-				hState, err := database.State(context.Background(), headRoot)
+				hState, err := database.State(t.Context(), headRoot)
 				assert.NoError(t, err)
 				sc, err := hState.CurrentSyncCommittee()
 				assert.NoError(t, err)
 				var pubkey []byte
 				for i := uint64(0); i < params.BeaconConfig().SyncCommitteeSubnetCount; i++ {
-					coms, err := altair.SyncSubCommitteePubkeys(sc, types.CommitteeIndex(i))
+					coms, err := altair.SyncSubCommitteePubkeys(sc, primitives.CommitteeIndex(i))
 					assert.NoError(t, err)
 					for _, p := range coms {
 						idx, ok := hState.ValidatorIndexByPubkey(bytesutil.ToBytes48(p))
 						assert.Equal(t, true, ok)
-						rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), types.CommitteeIndex(i))
+						rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), primitives.CommitteeIndex(i))
 						assert.NoError(t, err)
 						sig := keys[idx].Sign(rt[:])
 						isAggregator, err := altair.IsSyncCommitteeAggregator(sig.Marshal())
@@ -477,18 +462,17 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 				require.NoError(t, err)
 				subCommitteeSize := params.BeaconConfig().SyncCommitteeSize / params.BeaconConfig().SyncCommitteeSubnetCount
 				s.cfg.chain = &mockChain.ChainService{
-					ValidatorsRoot:           [32]byte{'A'},
-					Genesis:                  time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot)),
-					SyncCommitteeIndices:     []types.CommitteeIndex{types.CommitteeIndex(msg.Message.Contribution.SubcommitteeIndex * subCommitteeSize)},
+					SyncCommitteeIndices:     []primitives.CommitteeIndex{primitives.CommitteeIndex(msg.Message.Contribution.SubcommitteeIndex * subCommitteeSize)},
 					PublicKey:                bytesutil.ToBytes48(pubkey),
 					SyncSelectionProofDomain: d,
+					Genesis:                  time.Now(),
 				}
 
 				s.initCaches()
-				return s
+				gt := time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot))
+				return s, startup.NewClock(gt, [32]byte{'A'})
 			},
 			args: args{
-				ctx:   context.Background(),
 				pid:   "random",
 				topic: defaultTopic,
 				msg: &ethpb.SignedContributionAndProof{
@@ -509,28 +493,27 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 		},
 		{
 			name: "Invalid Sync Aggregate",
-			svc: NewService(context.Background(),
+			svcopts: []Option{
 				WithP2P(mockp2p.NewTestP2P(t)),
 				WithInitialSync(&mockSync.Sync{IsSyncing: false}),
 				WithChainService(chainService),
-				WithStateNotifier(chainService.StateNotifier()),
 				WithOperationNotifier(chainService.OperationNotifier()),
-			),
-			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) *Service {
+			},
+			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) (*Service, *startup.Clock) {
 				s.cfg.stateGen = stategen.New(database, doublylinkedtree.New())
 				s.cfg.beaconDB = database
 				msg.Message.Contribution.BlockRoot = headRoot[:]
-				hState, err := database.State(context.Background(), headRoot)
+				hState, err := database.State(t.Context(), headRoot)
 				assert.NoError(t, err)
 				sc, err := hState.CurrentSyncCommittee()
 				assert.NoError(t, err)
 				for i := uint64(0); i < params.BeaconConfig().SyncCommitteeSubnetCount; i++ {
-					coms, err := altair.SyncSubCommitteePubkeys(sc, types.CommitteeIndex(i))
+					coms, err := altair.SyncSubCommitteePubkeys(sc, primitives.CommitteeIndex(i))
 					assert.NoError(t, err)
 					for _, p := range coms {
 						idx, ok := hState.ValidatorIndexByPubkey(bytesutil.ToBytes48(p))
 						assert.Equal(t, true, ok)
-						rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), types.CommitteeIndex(i))
+						rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), primitives.CommitteeIndex(i))
 						assert.NoError(t, err)
 						sig := keys[idx].Sign(rt[:])
 						isAggregator, err := altair.IsSyncCommitteeAggregator(sig.Marshal())
@@ -561,16 +544,15 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 					}
 				}
 				s.cfg.chain = &mockChain.ChainService{
-					ValidatorsRoot:       [32]byte{'A'},
-					Genesis:              time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot)),
-					SyncCommitteeIndices: []types.CommitteeIndex{1},
+					SyncCommitteeIndices: []primitives.CommitteeIndex{1},
+					Genesis:              time.Now(),
 				}
 
 				s.initCaches()
-				return s
+				gt := time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot))
+				return s, startup.NewClock(gt, [32]byte{'A'})
 			},
 			args: args{
-				ctx:   context.Background(),
 				pid:   "random",
 				topic: defaultTopic,
 				msg: &ethpb.SignedContributionAndProof{
@@ -591,30 +573,29 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 		},
 		{
 			name: "Invalid Signed Sync Contribution And Proof - Zero Bits Set",
-			svc: NewService(context.Background(),
+			svcopts: []Option{
 				WithP2P(mockp2p.NewTestP2P(t)),
 				WithInitialSync(&mockSync.Sync{IsSyncing: false}),
 				WithChainService(chainService),
-				WithStateNotifier(chainService.StateNotifier()),
 				WithOperationNotifier(chainService.OperationNotifier()),
-			),
-			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) *Service {
+			},
+			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) (*Service, *startup.Clock) {
 				s.cfg.stateGen = stategen.New(database, doublylinkedtree.New())
 				msg.Message.Contribution.BlockRoot = headRoot[:]
 				s.cfg.beaconDB = database
-				hState, err := database.State(context.Background(), headRoot)
+				hState, err := database.State(t.Context(), headRoot)
 				assert.NoError(t, err)
 				sc, err := hState.CurrentSyncCommittee()
 				assert.NoError(t, err)
 				cd, err := signing.Domain(hState.Fork(), slots.ToEpoch(slots.PrevSlot(hState.Slot())), params.BeaconConfig().DomainContributionAndProof, hState.GenesisValidatorsRoot())
 				assert.NoError(t, err)
 				for i := uint64(0); i < params.BeaconConfig().SyncCommitteeSubnetCount; i++ {
-					coms, err := altair.SyncSubCommitteePubkeys(sc, types.CommitteeIndex(i))
+					coms, err := altair.SyncSubCommitteePubkeys(sc, primitives.CommitteeIndex(i))
 					assert.NoError(t, err)
 					for _, p := range coms {
 						idx, ok := hState.ValidatorIndexByPubkey(bytesutil.ToBytes48(p))
 						assert.Equal(t, true, ok)
-						rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), types.CommitteeIndex(i))
+						rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), primitives.CommitteeIndex(i))
 						assert.NoError(t, err)
 						sig := keys[idx].Sign(rt[:])
 						isAggregator, err := altair.IsSyncCommitteeAggregator(sig.Marshal())
@@ -642,19 +623,18 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 				require.NoError(t, err)
 				subCommitteeSize := params.BeaconConfig().SyncCommitteeSize / params.BeaconConfig().SyncCommitteeSubnetCount
 				s.cfg.chain = &mockChain.ChainService{
-					ValidatorsRoot:              [32]byte{'A'},
-					Genesis:                     time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot)),
-					SyncCommitteeIndices:        []types.CommitteeIndex{types.CommitteeIndex(msg.Message.Contribution.SubcommitteeIndex * subCommitteeSize)},
+					SyncCommitteeIndices:        []primitives.CommitteeIndex{primitives.CommitteeIndex(msg.Message.Contribution.SubcommitteeIndex * subCommitteeSize)},
 					PublicKey:                   bytesutil.ToBytes48(keys[msg.Message.AggregatorIndex].PublicKey().Marshal()),
 					SyncSelectionProofDomain:    d,
 					SyncContributionProofDomain: cd,
 					SyncCommitteeDomain:         make([]byte, 32),
+					Genesis:                     time.Now(),
 				}
 				s.initCaches()
-				return s
+				gt := time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot))
+				return s, startup.NewClock(gt, [32]byte{'A'})
 			},
 			args: args{
-				ctx:   context.Background(),
 				pid:   "random",
 				topic: defaultTopic,
 				msg: &ethpb.SignedContributionAndProof{
@@ -675,18 +655,17 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 		},
 		{
 			name: "Valid Signed Sync Contribution And Proof - Single Bit Set",
-			svc: NewService(context.Background(),
+			svcopts: []Option{
 				WithP2P(mockp2p.NewTestP2P(t)),
 				WithInitialSync(&mockSync.Sync{IsSyncing: false}),
 				WithChainService(chainService),
-				WithStateNotifier(chainService.StateNotifier()),
 				WithOperationNotifier(chainService.OperationNotifier()),
-			),
-			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) *Service {
+			},
+			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) (*Service, *startup.Clock) {
 				s.cfg.stateGen = stategen.New(database, doublylinkedtree.New())
 				msg.Message.Contribution.BlockRoot = headRoot[:]
 				s.cfg.beaconDB = database
-				hState, err := database.State(context.Background(), headRoot)
+				hState, err := database.State(t.Context(), headRoot)
 				assert.NoError(t, err)
 				sc, err := hState.CurrentSyncCommittee()
 				assert.NoError(t, err)
@@ -696,13 +675,13 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 				assert.NoError(t, err)
 				var pubkeys [][]byte
 				for i := uint64(0); i < params.BeaconConfig().SyncCommitteeSubnetCount; i++ {
-					coms, err := altair.SyncSubCommitteePubkeys(sc, types.CommitteeIndex(i))
+					coms, err := altair.SyncSubCommitteePubkeys(sc, primitives.CommitteeIndex(i))
 					pubkeys = coms
 					assert.NoError(t, err)
 					for _, p := range coms {
 						idx, ok := hState.ValidatorIndexByPubkey(bytesutil.ToBytes48(p))
 						assert.Equal(t, true, ok)
-						rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), types.CommitteeIndex(i))
+						rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), primitives.CommitteeIndex(i))
 						assert.NoError(t, err)
 						sig := keys[idx].Sign(rt[:])
 						isAggregator, err := altair.IsSyncCommitteeAggregator(sig.Marshal())
@@ -737,20 +716,19 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 				require.NoError(t, err)
 				subCommitteeSize := params.BeaconConfig().SyncCommitteeSize / params.BeaconConfig().SyncCommitteeSubnetCount
 				s.cfg.chain = &mockChain.ChainService{
-					ValidatorsRoot:              [32]byte{'A'},
-					Genesis:                     time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot)),
-					SyncCommitteeIndices:        []types.CommitteeIndex{types.CommitteeIndex(msg.Message.Contribution.SubcommitteeIndex * subCommitteeSize)},
+					SyncCommitteeIndices:        []primitives.CommitteeIndex{primitives.CommitteeIndex(msg.Message.Contribution.SubcommitteeIndex * subCommitteeSize)},
 					PublicKey:                   bytesutil.ToBytes48(keys[msg.Message.AggregatorIndex].PublicKey().Marshal()),
 					SyncSelectionProofDomain:    pd,
 					SyncContributionProofDomain: cd,
 					SyncCommitteeDomain:         d,
 					SyncCommitteePubkeys:        pubkeys,
+					Genesis:                     time.Now(),
 				}
 				s.initCaches()
-				return s
+				gt := time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot))
+				return s, startup.NewClock(gt, [32]byte{'A'})
 			},
 			args: args{
-				ctx:   context.Background(),
 				pid:   "random",
 				topic: defaultTopic,
 				msg: &ethpb.SignedContributionAndProof{
@@ -771,18 +749,17 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 		},
 		{
 			name: "Valid Signed Sync Contribution And Proof with Multiple Signatures",
-			svc: NewService(context.Background(),
+			svcopts: []Option{
 				WithP2P(mockp2p.NewTestP2P(t)),
 				WithInitialSync(&mockSync.Sync{IsSyncing: false}),
 				WithChainService(chainService),
-				WithStateNotifier(chainService.StateNotifier()),
 				WithOperationNotifier(chainService.OperationNotifier()),
-			),
-			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) *Service {
+			},
+			setupSvc: func(s *Service, msg *ethpb.SignedContributionAndProof) (*Service, *startup.Clock) {
 				s.cfg.stateGen = stategen.New(database, doublylinkedtree.New())
 				msg.Message.Contribution.BlockRoot = headRoot[:]
 				s.cfg.beaconDB = database
-				hState, err := database.State(context.Background(), headRoot)
+				hState, err := database.State(t.Context(), headRoot)
 				assert.NoError(t, err)
 				sc, err := hState.CurrentSyncCommittee()
 				assert.NoError(t, err)
@@ -792,13 +769,13 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 				assert.NoError(t, err)
 				var pubkeys [][]byte
 				for i := uint64(0); i < params.BeaconConfig().SyncCommitteeSubnetCount; i++ {
-					coms, err := altair.SyncSubCommitteePubkeys(sc, types.CommitteeIndex(i))
+					coms, err := altair.SyncSubCommitteePubkeys(sc, primitives.CommitteeIndex(i))
 					pubkeys = coms
 					assert.NoError(t, err)
 					for _, p := range coms {
 						idx, ok := hState.ValidatorIndexByPubkey(bytesutil.ToBytes48(p))
 						assert.Equal(t, true, ok)
-						rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), types.CommitteeIndex(i))
+						rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), primitives.CommitteeIndex(i))
 						assert.NoError(t, err)
 						sig := keys[idx].Sign(rt[:])
 						isAggregator, err := altair.IsSyncCommitteeAggregator(sig.Marshal())
@@ -835,21 +812,20 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 				require.NoError(t, err)
 				subCommitteeSize := params.BeaconConfig().SyncCommitteeSize / params.BeaconConfig().SyncCommitteeSubnetCount
 				s.cfg.chain = &mockChain.ChainService{
-					ValidatorsRoot:              [32]byte{'A'},
-					Genesis:                     time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot)),
-					SyncCommitteeIndices:        []types.CommitteeIndex{types.CommitteeIndex(msg.Message.Contribution.SubcommitteeIndex * subCommitteeSize)},
+					SyncCommitteeIndices:        []primitives.CommitteeIndex{primitives.CommitteeIndex(msg.Message.Contribution.SubcommitteeIndex * subCommitteeSize)},
 					PublicKey:                   bytesutil.ToBytes48(keys[msg.Message.AggregatorIndex].PublicKey().Marshal()),
 					SyncSelectionProofDomain:    pd,
 					SyncContributionProofDomain: cd,
 					SyncCommitteeDomain:         d,
 					SyncCommitteePubkeys:        pubkeys,
+					Genesis:                     time.Now(),
 				}
+				gt := time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot))
 
 				s.initCaches()
-				return s
+				return s, startup.NewClock(gt, [32]byte{'A'})
 			},
 			args: args{
-				ctx:   context.Background(),
 				pid:   "random",
 				topic: defaultTopic,
 				msg: &ethpb.SignedContributionAndProof{
@@ -871,7 +847,19 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tt.svc = tt.setupSvc(tt.svc, tt.args.msg)
+			ctx := t.Context()
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			cw := startup.NewClockSynchronizer()
+			svc := NewService(ctx, append([]Option{WithClockWaiter(cw), WithStateNotifier(chainService.StateNotifier())}, tt.svcopts...)...)
+			var clock *startup.Clock
+			svc, clock = tt.setupSvc(svc, tt.args.msg)
+			require.NoError(t, cw.SetClock(clock))
+			svc.verifierWaiter = verification.NewInitializerWaiter(cw, chainService.ForkChoiceStore, svc.cfg.stateGen, chainService)
+			markInitSyncComplete(t, svc)
+			svc.cfg.clock = clock
+			svc.markForChainStart()
+			go svc.verifierRoutine()
 			marshalledObj, err := tt.args.msg.MarshalSSZ()
 			assert.NoError(t, err)
 			marshalledObj = snappy.Encode(nil, marshalledObj)
@@ -883,7 +871,7 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 				ReceivedFrom:  "",
 				ValidatorData: nil,
 			}
-			if got, err := tt.svc.validateSyncContributionAndProof(tt.args.ctx, tt.args.pid, msg); got != tt.want {
+			if got, err := svc.validateSyncContributionAndProof(ctx, tt.args.pid, msg); got != tt.want {
 				_ = err
 				t.Errorf("validateSyncContributionAndProof() = %v, want %v", got, tt.want)
 			}
@@ -892,13 +880,13 @@ func TestService_ValidateSyncContributionAndProof(t *testing.T) {
 }
 
 func TestValidateSyncContributionAndProof(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	database := testingdb.SetupDB(t)
 	headRoot, keys := fillUpBlocksAndState(ctx, t, database)
 	defaultTopic := p2p.SyncContributionAndProofSubnetTopicFormat
 	defaultTopic = fmt.Sprintf(defaultTopic, []byte{0xAB, 0x00, 0xCC, 0x9E})
 	defaultTopic = defaultTopic + "/" + encoder.ProtocolSuffixSSZSnappy
-	emptySig := [96]byte{}
+	var emptySig [96]byte
 	pid := peer.ID("random")
 	msg := &ethpb.SignedContributionAndProof{
 		Message: &ethpb.ContributionAndProof{
@@ -918,18 +906,18 @@ func TestValidateSyncContributionAndProof(t *testing.T) {
 		Genesis:        time.Now(),
 		ValidatorsRoot: [32]byte{'A'},
 	}
-	s := NewService(context.Background(),
+	s := NewService(t.Context(),
 		WithP2P(mockp2p.NewTestP2P(t)),
 		WithInitialSync(&mockSync.Sync{IsSyncing: false}),
 		WithChainService(chainService),
-		WithStateNotifier(chainService.StateNotifier()),
 		WithOperationNotifier(chainService.OperationNotifier()),
 	)
+	s.cfg.clock = startup.NewClock(chainService.Genesis, chainService.ValidatorsRoot)
 	go s.verifierRoutine()
 	s.cfg.stateGen = stategen.New(database, doublylinkedtree.New())
 	msg.Message.Contribution.BlockRoot = headRoot[:]
 	s.cfg.beaconDB = database
-	hState, err := database.State(context.Background(), headRoot)
+	hState, err := database.State(t.Context(), headRoot)
 	assert.NoError(t, err)
 	sc, err := hState.CurrentSyncCommittee()
 	assert.NoError(t, err)
@@ -939,13 +927,13 @@ func TestValidateSyncContributionAndProof(t *testing.T) {
 	assert.NoError(t, err)
 	var pubkeys [][]byte
 	for i := uint64(0); i < params.BeaconConfig().SyncCommitteeSubnetCount; i++ {
-		coms, err := altair.SyncSubCommitteePubkeys(sc, types.CommitteeIndex(i))
+		coms, err := altair.SyncSubCommitteePubkeys(sc, primitives.CommitteeIndex(i))
 		pubkeys = coms
 		assert.NoError(t, err)
 		for _, p := range coms {
 			idx, ok := hState.ValidatorIndexByPubkey(bytesutil.ToBytes48(p))
 			assert.Equal(t, true, ok)
-			rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), types.CommitteeIndex(i))
+			rt, err := syncSelectionProofSigningRoot(hState, slots.PrevSlot(hState.Slot()), primitives.CommitteeIndex(i))
 			assert.NoError(t, err)
 			sig := keys[idx].Sign(rt[:])
 			isAggregator, err := altair.IsSyncCommitteeAggregator(sig.Marshal())
@@ -982,13 +970,14 @@ func TestValidateSyncContributionAndProof(t *testing.T) {
 	s.cfg.chain = &mockChain.ChainService{
 		ValidatorsRoot:              [32]byte{'A'},
 		Genesis:                     time.Now().Add(-time.Second * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Duration(msg.Message.Contribution.Slot)),
-		SyncCommitteeIndices:        []types.CommitteeIndex{types.CommitteeIndex(msg.Message.Contribution.SubcommitteeIndex * subCommitteeSize)},
+		SyncCommitteeIndices:        []primitives.CommitteeIndex{primitives.CommitteeIndex(msg.Message.Contribution.SubcommitteeIndex * subCommitteeSize)},
 		PublicKey:                   bytesutil.ToBytes48(keys[msg.Message.AggregatorIndex].PublicKey().Marshal()),
 		SyncSelectionProofDomain:    pd,
 		SyncContributionProofDomain: cd,
 		SyncCommitteeDomain:         d,
 		SyncCommitteePubkeys:        pubkeys,
 	}
+	s.cfg.clock = startup.NewClock(s.cfg.chain.GenesisTime(), s.cfg.chain.GenesisValidatorsRoot())
 	s.initCaches()
 
 	marshalledObj, err := msg.MarshalSSZ()
@@ -1033,11 +1022,11 @@ func fillUpBlocksAndState(ctx context.Context, t *testing.T, beaconDB db.Databas
 	sCom, err := altair.NextSyncCommittee(ctx, gs)
 	assert.NoError(t, err)
 	assert.NoError(t, gs.SetCurrentSyncCommittee(sCom))
-	assert.NoError(t, beaconDB.SaveGenesisData(context.Background(), gs))
+	assert.NoError(t, beaconDB.SaveGenesisData(t.Context(), gs))
 
 	testState := gs.Copy()
-	hRoot := [32]byte{}
-	for i := types.Slot(1); i <= params.BeaconConfig().SlotsPerEpoch; i++ {
+	var hRoot [32]byte
+	for i := primitives.Slot(1); i <= params.BeaconConfig().SlotsPerEpoch; i++ {
 		blk, err := util.GenerateFullBlockAltair(testState, keys, util.DefaultBlockGenConfig(), i)
 		require.NoError(t, err)
 		r, err := blk.Block.HashTreeRoot()
@@ -1055,7 +1044,7 @@ func fillUpBlocksAndState(ctx context.Context, t *testing.T, beaconDB db.Databas
 	return hRoot, keys
 }
 
-func syncSelectionProofSigningRoot(st state.BeaconState, slot types.Slot, comIdx types.CommitteeIndex) ([32]byte, error) {
+func syncSelectionProofSigningRoot(st state.BeaconState, slot primitives.Slot, comIdx primitives.CommitteeIndex) ([32]byte, error) {
 	dom, err := signing.Domain(st.Fork(), slots.ToEpoch(slot), params.BeaconConfig().DomainSyncCommitteeSelectionProof, st.GenesisValidatorsRoot())
 	if err != nil {
 		return [32]byte{}, err
@@ -1065,11 +1054,7 @@ func syncSelectionProofSigningRoot(st state.BeaconState, slot types.Slot, comIdx
 }
 
 func TestService_setSyncContributionIndexSlotSeen(t *testing.T) {
-	chainService := &mockChain.ChainService{
-		Genesis:        time.Now(),
-		ValidatorsRoot: [32]byte{'A'},
-	}
-	s := NewService(context.Background(), WithP2P(mockp2p.NewTestP2P(t)), WithStateNotifier(chainService.StateNotifier()))
+	s := NewService(t.Context(), WithP2P(mockp2p.NewTestP2P(t)))
 	s.initCaches()
 
 	// Empty cache
@@ -1106,6 +1091,16 @@ func TestService_setSyncContributionIndexSlotSeen(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, false, has)
 	b2.SetBitAt(0, true)
+	has, err = s.hasSeenSyncContributionBits(&ethpb.SyncCommitteeContribution{
+		AggregationBits: b2,
+	})
+	require.NoError(t, err)
+	require.Equal(t, false, has)
+
+	// A superset of a cached entry is stored and then seen.
+	require.NoError(t, s.setSyncContributionBits(&ethpb.SyncCommitteeContribution{
+		AggregationBits: b2,
+	}))
 	has, err = s.hasSeenSyncContributionBits(&ethpb.SyncCommitteeContribution{
 		AggregationBits: b2,
 	})
@@ -1180,4 +1175,47 @@ func TestService_setSyncContributionIndexSlotSeen(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, false, has)
+}
+
+func TestService_ignoreSeenSyncContribution(t *testing.T) {
+	bits := func(idx ...uint64) bitfield.Bitvector128 {
+		b := bitfield.NewBitvector128()
+		for _, i := range idx {
+			b.SetBitAt(i, true)
+		}
+		return b
+	}
+	tests := []struct {
+		name       string
+		seenBits   bitfield.Bitvector128
+		seenAggIdx primitives.ValidatorIndex
+		bits       bitfield.Bitvector128
+		want       pubsub.ValidationResult
+	}{
+		{name: "superset of seen bits", seenBits: bits(0), seenAggIdx: 1, bits: bits(0, 1), want: pubsub.ValidationAccept},
+		{name: "subset of seen bits", seenBits: bits(0, 1), seenAggIdx: 1, bits: bits(0), want: pubsub.ValidationIgnore},
+		{name: "equal to seen bits", seenBits: bits(0), seenAggIdx: 1, bits: bits(0), want: pubsub.ValidationIgnore},
+		{name: "disjoint from seen bits", seenBits: bits(2, 3), seenAggIdx: 1, bits: bits(0, 1), want: pubsub.ValidationAccept},
+		{name: "aggregator already seen", seenBits: bits(2), seenAggIdx: 2, bits: bits(0, 1), want: pubsub.ValidationIgnore},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := NewService(t.Context(), WithP2P(mockp2p.NewTestP2P(t)))
+			s.initCaches()
+			root := bytesutil.PadTo([]byte{'A'}, 32)
+			require.NoError(t, s.setSyncContributionBits(&ethpb.SyncCommitteeContribution{
+				Slot: 1, SubcommitteeIndex: 2, BlockRoot: root, AggregationBits: tt.seenBits,
+			}))
+			s.setSyncContributionIndexSlotSeen(1, tt.seenAggIdx, 2)
+			m := &ethpb.SignedContributionAndProof{Message: &ethpb.ContributionAndProof{
+				AggregatorIndex: 2,
+				Contribution: &ethpb.SyncCommitteeContribution{
+					Slot: 1, SubcommitteeIndex: 2, BlockRoot: root, AggregationBits: tt.bits,
+				},
+			}}
+			got, err := s.ignoreSeenSyncContribution(m)(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
 }

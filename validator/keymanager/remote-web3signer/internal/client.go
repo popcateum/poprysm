@@ -13,14 +13,14 @@ import (
 	"strings"
 	"time"
 
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls"
+	"github.com/OffchainLabs/prysm/v7/monitoring/tracing"
+	"github.com/OffchainLabs/prysm/v7/monitoring/tracing/trace"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/pkg/errors"
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	"github.com/prysmaticlabs/prysm/v3/monitoring/tracing"
 	"github.com/sirupsen/logrus"
-	"go.opencensus.io/trace"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 const (
@@ -37,7 +37,7 @@ type SignatureResponse struct {
 // HttpSignerClient defines the interface for interacting with a remote web3signer.
 type HttpSignerClient interface {
 	Sign(ctx context.Context, pubKey string, request SignRequestJson) (bls.Signature, error)
-	GetPublicKeys(ctx context.Context, url string) ([][48]byte, error)
+	GetPublicKeys(ctx context.Context, url string) ([]string, error)
 }
 
 // ApiClient a wrapper object around web3signer APIs. Please refer to the docs from Consensys' web3signer project.
@@ -57,7 +57,7 @@ func NewApiClient(baseEndpoint string) (*ApiClient, error) {
 	}
 	return &ApiClient{
 		BaseURL:    u,
-		RestClient: &http.Client{},
+		RestClient: &http.Client{Transport: otelhttp.NewTransport(http.DefaultTransport)},
 	}, nil
 }
 
@@ -87,8 +87,8 @@ func (client *ApiClient) Sign(ctx context.Context, pubKey string, request SignRe
 }
 
 // GetPublicKeys is a wrapper method around the web3signer publickeys api (this may be removed in the future or moved to another location due to its usage).
-func (client *ApiClient) GetPublicKeys(ctx context.Context, url string) ([][fieldparams.BLSPubkeyLength]byte, error) {
-	resp, err := client.doRequest(ctx, http.MethodGet, url, nil /* no body needed on get request */)
+func (client *ApiClient) GetPublicKeys(ctx context.Context, url string) ([]string, error) {
+	resp, err := client.doRequest(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
 		return nil, err
 	}
@@ -96,20 +96,19 @@ func (client *ApiClient) GetPublicKeys(ctx context.Context, url string) ([][fiel
 	if err := unmarshalResponse(resp.Body, &publicKeys); err != nil {
 		return nil, err
 	}
-	decodedKeys := make([][fieldparams.BLSPubkeyLength]byte, len(publicKeys))
-	var errorKeyPositions string
-	for i, value := range publicKeys {
-		decodedKey, err := hexutil.Decode(value)
-		if err != nil {
-			errorKeyPositions += fmt.Sprintf("%v, ", i)
-			continue
-		}
-		decodedKeys[i] = bytesutil.ToBytes48(decodedKey)
+	if len(publicKeys) == 0 {
+		return publicKeys, nil
 	}
-	if errorKeyPositions != "" {
-		return nil, errors.New("failed to decode from Hex from the following public key index locations: " + errorKeyPositions)
+	// early check if it's a hex and a public key
+	// note: a full loop will be conducted in keymanager.go if the quick check passes
+	b, err := hexutil.Decode(publicKeys[0])
+	if err != nil {
+		return nil, errors.Wrap(err, "unable to decode public key")
 	}
-	return decodedKeys, nil
+	if len(b) != fieldparams.BLSPubkeyLength {
+		return nil, fmt.Errorf("invalid public key length of %v bytes", len(b))
+	}
+	return publicKeys, nil
 }
 
 // ReloadSignerKeys is a wrapper method around the web3signer reload api.
@@ -137,10 +136,9 @@ func (client *ApiClient) GetServerStatus(ctx context.Context) (string, error) {
 
 // doRequest is a utility method for requests.
 func (client *ApiClient) doRequest(ctx context.Context, httpMethod, fullPath string, body io.Reader) (*http.Response, error) {
-	var requestDump []byte
 	ctx, span := trace.StartSpan(ctx, "remote_web3signer.Client.doRequest")
 	defer span.End()
-	span.AddAttributes(
+	span.SetAttributes(
 		trace.StringAttribute("httpMethod", httpMethod),
 		trace.StringAttribute("fullPath", fullPath),
 		trace.BoolAttribute("hasBody", body != nil),
@@ -163,19 +161,21 @@ func (client *ApiClient) doRequest(ctx context.Context, httpMethod, fullPath str
 		signRequestDurationSeconds.WithLabelValues(req.Method, strconv.Itoa(resp.StatusCode)).Observe(duration.Seconds())
 	}
 	if resp.StatusCode != http.StatusOK {
-		requestDump, err = httputil.DumpRequestOut(req, true)
-		if err != nil {
-			return nil, err
+		fields := logrus.Fields{"status": resp.StatusCode}
+		// The client has already consumed req.Body, so dump the request without it.
+		if requestDump, err := httputil.DumpRequestOut(req, false); err != nil {
+			fields["requestDumpError"] = err
+		} else {
+			fields["request"] = string(requestDump)
 		}
-		responseDump, err := httputil.DumpResponse(resp, true)
-		if err != nil {
-			return nil, err
+		// On success, DumpResponse replaces resp.Body with an in-memory copy and closes the original.
+		if responseDump, err := httputil.DumpResponse(resp, true); err != nil {
+			closeBody(resp.Body)
+			fields["responseDumpError"] = err
+		} else {
+			fields["response"] = string(responseDump)
 		}
-		log.WithFields(logrus.Fields{
-			"status":   resp.StatusCode,
-			"request":  string(requestDump),
-			"response": string(responseDump),
-		}).Error("web3signer request failed")
+		log.WithFields(fields).Error("Web3signer request failed")
 	}
 	if resp.StatusCode == http.StatusInternalServerError {
 		err = fmt.Errorf("internal Web3Signer server error, Signing Request URL: %v Status: %v", fullPath, resp.StatusCode)
@@ -190,7 +190,7 @@ func (client *ApiClient) doRequest(ctx context.Context, httpMethod, fullPath str
 }
 
 // unmarshalResponse is a utility method for unmarshalling responses.
-func unmarshalResponse(responseBody io.ReadCloser, unmarshalledResponseObject interface{}) error {
+func unmarshalResponse(responseBody io.ReadCloser, unmarshalledResponseObject any) error {
 	defer closeBody(responseBody)
 	if err := json.NewDecoder(responseBody).Decode(&unmarshalledResponseObject); err != nil {
 		body, err := io.ReadAll(responseBody)
@@ -218,6 +218,6 @@ func unmarshalSignatureResponse(responseBody io.ReadCloser) (bls.Signature, erro
 // closeBody a utility method to wrap an error for closing
 func closeBody(body io.Closer) {
 	if err := body.Close(); err != nil {
-		log.WithError(err).Error("could not close response body")
+		log.WithError(err).Error("Could not close response body")
 	}
 }

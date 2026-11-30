@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
 )
 
 // Ensure we satisfy the heap.Interface
@@ -14,7 +14,7 @@ var _ heap.Interface = &queue{}
 
 // some tests rely on the ordering of items from this method
 func testCases() (tc []*Item) {
-	// create a slice of items with priority / times offest by these seconds
+	// create a slice of items with priority / times offset by these seconds
 	for i, m := range []time.Duration{
 		5,
 		183600,  // 51 hours
@@ -78,10 +78,10 @@ func TestPriorityQueue_Push(t *testing.T) {
 		t.Fatalf("error popping item: %s", err)
 	}
 	if tc[0].Priority != item.Priority {
-		t.Fatalf("expected tc[0] and popped item to match, got (%q) and (%q)", tc[0], item.Priority)
+		t.Fatalf("expected tc[0] and popped item to match, got (%d) and (%d)", tc[0].Priority, item.Priority)
 	}
 	if tc[0].Key != item.Key {
-		t.Fatalf("expected tc[0] and popped item to match, got (%q) and (%q)", tc[0], item.Priority)
+		t.Fatalf("expected tc[0] and popped item to match, got (%q) and (%q)", tc[0].Key, item.Key)
 	}
 
 	testValidateInternalData(t, pq, len(tc)-1, false)
@@ -122,10 +122,10 @@ func TestPriorityQueue_Pop(t *testing.T) {
 		t.Fatalf("error calling pop: %s", err)
 	}
 	if tc[0].Priority != topItem.Priority {
-		t.Fatalf("expected tc[0] and popped item to match, got (%q) and (%q)", tc[0], topItem.Priority)
+		t.Fatalf("expected tc[0] and popped item to match, got (%d) and (%d)", tc[0].Priority, topItem.Priority)
 	}
 	if tc[0].Key != topItem.Key {
-		t.Fatalf("expected tc[0] and popped item to match, got (%q) and (%q)", tc[0], topItem.Priority)
+		t.Fatalf("expected tc[0] and popped item to match, got (%q) and (%q)", tc[0].Key, topItem.Key)
 	}
 
 	var items []*Item

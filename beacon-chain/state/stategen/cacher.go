@@ -1,8 +1,8 @@
 package stategen
 
 import (
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
 	"github.com/pkg/errors"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/state"
 )
 
 var ErrNotInCache = errors.New("state not found in cache")

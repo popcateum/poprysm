@@ -1,6 +1,8 @@
 package features
 
-import "github.com/urfave/cli/v2"
+import (
+	"github.com/urfave/cli/v2"
+)
 
 // Deprecated flags list.
 const deprecatedUsage = "DEPRECATED. DO NOT USE."
@@ -12,73 +14,64 @@ var (
 		Usage:  deprecatedUsage,
 		Hidden: true,
 	}
-	deprecatedBackupWebHookFlag = &cli.BoolFlag{
+	deprecatedHTTPModules = &cli.StringFlag{
+		Name:   "http-modules",
+		Usage:  deprecatedUsage,
+		Hidden: true,
+	}
+	deprecatedEnableDBBackupWebhook = &cli.BoolFlag{
 		Name:   "enable-db-backup-webhook",
 		Usage:  deprecatedUsage,
 		Hidden: true,
 	}
-	deprecatedBoltMmapFlag = &cli.StringFlag{
-		Name:   "bolt-mmap-initial-size",
+	deprecatedSlasherRPCProvider = &cli.StringFlag{
+		Name:   "slasher-rpc-provider",
 		Usage:  deprecatedUsage,
 		Hidden: true,
 	}
-	deprecatedDisableDiscV5Flag = &cli.BoolFlag{
-		Name:   "disable-discv5",
+	deprecatedSlasherTLSCert = &cli.StringFlag{
+		Name:   "slasher-tls-cert",
 		Usage:  deprecatedUsage,
 		Hidden: true,
 	}
-	deprecatedDisableAttHistoryCacheFlag = &cli.BoolFlag{
-		Name:   "disable-attesting-history-db-cache",
+	deprecatedEnableBuilderSSZ = &cli.BoolFlag{
+		Name:    "enable-builder-ssz",
+		Aliases: []string{"builder-ssz"},
+		Usage:   deprecatedUsage,
+		Hidden:  true,
+	}
+	deprecatedInteropNumValidators = &cli.Uint64Flag{
+		Name:   "interop-num-validators",
 		Usage:  deprecatedUsage,
 		Hidden: true,
 	}
-	deprecatedEnableVectorizedHtr = &cli.BoolFlag{
-		Name:   "enable-vectorized-htr",
+	deprecatedInteropStartIndex = &cli.Uint64Flag{
+		Name:   "interop-start-index",
 		Usage:  deprecatedUsage,
 		Hidden: true,
 	}
-	deprecatedEnablePeerScorer = &cli.BoolFlag{
-		Name:   "enable-peer-scorer",
+	deprecatedInteropEth1DataVotes = &cli.BoolFlag{
+		Name:   "interop-eth1data-votes",
 		Usage:  deprecatedUsage,
 		Hidden: true,
 	}
-	deprecatedEnableForkchoiceDoublyLinkedTree = &cli.BoolFlag{
-		Name:   "enable-forkchoice-doubly-linked-tree",
+	deprecatedInteropWriteSSZStateTransitions = &cli.BoolFlag{
+		Name:   "interop-write-ssz-state-transitions",
 		Usage:  deprecatedUsage,
 		Hidden: true,
 	}
-	deprecatedEnableDefensivePull = &cli.BoolFlag{
-		Name:   "enable-back-pull",
+	deprecatedTrackEquivocations = &cli.BoolFlag{
+		Name:   "track-equivocations",
 		Usage:  deprecatedUsage,
 		Hidden: true,
 	}
-	deprecatedDutyCountdown = &cli.BoolFlag{
-		Name:   "enable-duty-count-down",
+	deprecatedDisableRegistrationCache = &cli.BoolFlag{
+		Name:   "disable-registration-cache",
 		Usage:  deprecatedUsage,
 		Hidden: true,
 	}
-	deprecatedHeadSync = &cli.BoolFlag{
-		Name:   "head-sync",
-		Usage:  deprecatedUsage,
-		Hidden: true,
-	}
-	deprecatedGossipBatchAggregation = &cli.BoolFlag{
-		Name:   "enable-gossip-batch-aggregation",
-		Usage:  deprecatedUsage,
-		Hidden: true,
-	}
-	deprecatedEnableLargerGossipHistory = &cli.BoolFlag{
-		Name:   "enable-larger-gossip-history",
-		Usage:  deprecatedUsage,
-		Hidden: true,
-	}
-	deprecatedFallbackProvider = &cli.StringFlag{
-		Name:   "fallback-web3provider",
-		Usage:  deprecatedUsage,
-		Hidden: true,
-	}
-	deprecatedDisableNativeState = &cli.StringFlag{
-		Name:   "disable-native-state",
+	deprecatedPartialDataColumns = &cli.BoolFlag{
+		Name:   "partial-data-columns",
 		Usage:  deprecatedUsage,
 		Hidden: true,
 	}
@@ -86,24 +79,26 @@ var (
 
 // Deprecated flags for both the beacon node and validator client.
 var deprecatedFlags = []cli.Flag{
-	exampleDeprecatedFeatureFlag,
-	deprecatedBoltMmapFlag,
-	deprecatedDisableDiscV5Flag,
-	deprecatedDisableAttHistoryCacheFlag,
-	deprecatedEnableVectorizedHtr,
-	deprecatedEnablePeerScorer,
-	deprecatedEnableForkchoiceDoublyLinkedTree,
-	deprecatedDutyCountdown,
-	deprecatedHeadSync,
-	deprecatedGossipBatchAggregation,
-	deprecatedEnableLargerGossipHistory,
-	deprecatedFallbackProvider,
-	deprecatedEnableDefensivePull,
-	deprecatedDisableNativeState,
+	deprecatedHTTPModules,
+	deprecatedEnableDBBackupWebhook,
+	deprecatedSlasherRPCProvider,
+	deprecatedSlasherTLSCert,
+	deprecatedInteropNumValidators,
+	deprecatedInteropStartIndex,
+	deprecatedInteropEth1DataVotes,
+	deprecatedInteropWriteSSZStateTransitions,
+	deprecatedTrackEquivocations,
+	deprecatedDisableRegistrationCache,
+}
+
+var upcomingDeprecation = []cli.Flag{
+	enableHistoricalSpaceRepresentation,
 }
 
 // deprecatedBeaconFlags contains flags that are still used by other components
 // and therefore cannot be added to deprecatedFlags
 var deprecatedBeaconFlags = []cli.Flag{
-	deprecatedBackupWebHookFlag,
+	deprecatedDisableLastEpochTargets,
+	deprecatedEnableBuilderSSZ,
+	deprecatedPartialDataColumns,
 }

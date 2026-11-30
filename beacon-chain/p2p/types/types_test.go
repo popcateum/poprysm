@@ -4,15 +4,96 @@ import (
 	"encoding/hex"
 	"testing"
 
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
+	"github.com/OffchainLabs/methodical-ssz/ssz"
+
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	eth "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
 )
+
+func generateBlobIdentifiers(n int) []*eth.BlobIdentifier {
+	r := make([]*eth.BlobIdentifier, n)
+	for i := range n {
+		r[i] = &eth.BlobIdentifier{
+			BlockRoot: bytesutil.PadTo([]byte{byte(i)}, 32),
+			Index:     0,
+		}
+	}
+	return r
+}
+
+func TestBlobSidecarsByRootReq_MarshalSSZ(t *testing.T) {
+	cases := []struct {
+		name         string
+		ids          []*eth.BlobIdentifier
+		marshalErr   error
+		unmarshalErr error
+		unmarshalMod func([]byte) []byte
+	}{
+		{
+			name: "empty list",
+		},
+		{
+			name: "single item list",
+			ids:  generateBlobIdentifiers(1),
+		},
+		{
+			name: "10 item list",
+			ids:  generateBlobIdentifiers(10),
+		},
+		{
+			name: "max list",
+			ids:  generateBlobIdentifiers(int(params.BeaconConfig().MaxRequestBlobSidecarsElectra)),
+		},
+		{
+			name:         "beyond max list",
+			ids:          generateBlobIdentifiers(int(params.BeaconConfig().MaxRequestBlobSidecarsElectra) + 1),
+			unmarshalErr: ssz.ErrIncorrectListSize,
+		},
+		{
+			name: "wonky unmarshal size",
+			ids:  generateBlobIdentifiers(10),
+			unmarshalMod: func(in []byte) []byte {
+				in = append(in, byte(0))
+				return in
+			},
+			unmarshalErr: ErrIncorrectByteSize,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := BlobSidecarsByRootReq(c.ids)
+			by, err := r.MarshalSSZ()
+			if c.marshalErr != nil {
+				require.ErrorIs(t, err, c.marshalErr)
+				return
+			}
+			require.NoError(t, err)
+			if c.unmarshalMod != nil {
+				by = c.unmarshalMod(by)
+			}
+			got := &BlobSidecarsByRootReq{}
+			err = got.UnmarshalSSZ(by)
+			if c.unmarshalErr != nil {
+				require.ErrorIs(t, err, c.unmarshalErr)
+				return
+			}
+			require.NoError(t, err)
+			for i, gid := range *got {
+				require.DeepEqual(t, c.ids[i], gid)
+			}
+		})
+	}
+}
 
 func TestBeaconBlockByRootsReq_Limit(t *testing.T) {
 	fixedRoots := make([][32]byte, 0)
-	for i := uint64(0); i < params.BeaconNetworkConfig().MaxRequestBlocks+100; i++ {
+	for i := uint64(0); i < params.BeaconConfig().MaxRequestBlocksDeneb+100; i++ {
 		fixedRoots = append(fixedRoots, [32]byte{byte(i)})
 	}
 	req := BeaconBlockByRootsReq(fixedRoots)
@@ -25,13 +106,13 @@ func TestBeaconBlockByRootsReq_Limit(t *testing.T) {
 		buf = append(buf, rt[:]...)
 	}
 	req2 := BeaconBlockByRootsReq(nil)
-	require.ErrorContains(t, "expected buffer with length of upto", req2.UnmarshalSSZ(buf))
+	require.ErrorContains(t, "expected buffer with length of up to", req2.UnmarshalSSZ(buf))
 }
 
 func TestErrorResponse_Limit(t *testing.T) {
 	errorMessage := make([]byte, 0)
 	// Provide a message of size 6400 bytes.
-	for i := uint64(0); i < 200; i++ {
+	for i := range uint64(200) {
 		byteArr := [32]byte{byte(i)}
 		errorMessage = append(errorMessage, byteArr[:]...)
 	}
@@ -46,7 +127,7 @@ func TestRoundTripSerialization(t *testing.T) {
 
 func roundTripTestBlocksByRootReq(t *testing.T) {
 	fixedRoots := make([][32]byte, 0)
-	for i := 0; i < 200; i++ {
+	for i := range int(params.BeaconConfig().MaxRequestBlocksDeneb) {
 		fixedRoots = append(fixedRoots, [32]byte{byte(i)})
 	}
 	req := BeaconBlockByRootsReq(fixedRoots)
@@ -109,13 +190,13 @@ func TestSSZBytes_HashTreeRoot(t *testing.T) {
 }
 
 func TestGoodbyeCodes(t *testing.T) {
-	assert.Equal(t, types.SSZUint64(1), GoodbyeCodeClientShutdown)
-	assert.Equal(t, types.SSZUint64(2), GoodbyeCodeWrongNetwork)
-	assert.Equal(t, types.SSZUint64(3), GoodbyeCodeGenericError)
-	assert.Equal(t, types.SSZUint64(128), GoodbyeCodeUnableToVerifyNetwork)
-	assert.Equal(t, types.SSZUint64(129), GoodbyeCodeTooManyPeers)
-	assert.Equal(t, types.SSZUint64(250), GoodbyeCodeBadScore)
-	assert.Equal(t, types.SSZUint64(251), GoodbyeCodeBanned)
+	assert.Equal(t, primitives.SSZUint64(1), GoodbyeCodeClientShutdown)
+	assert.Equal(t, primitives.SSZUint64(2), GoodbyeCodeWrongNetwork)
+	assert.Equal(t, primitives.SSZUint64(3), GoodbyeCodeGenericError)
+	assert.Equal(t, primitives.SSZUint64(128), GoodbyeCodeUnableToVerifyNetwork)
+	assert.Equal(t, primitives.SSZUint64(129), GoodbyeCodeTooManyPeers)
+	assert.Equal(t, primitives.SSZUint64(250), GoodbyeCodeBadScore)
+	assert.Equal(t, primitives.SSZUint64(251), GoodbyeCodeBanned)
 
 }
 
@@ -123,4 +204,237 @@ func hexDecodeOrDie(t *testing.T, str string) []byte {
 	decoded, err := hex.DecodeString(str)
 	require.NoError(t, err)
 	return decoded
+}
+
+func TestExecutionPayloadEnvelopesByRootReq_RoundTrip(t *testing.T) {
+	roots := make([][32]byte, 10)
+	for i := range roots {
+		roots[i] = [32]byte{byte(i)}
+	}
+	req := ExecutionPayloadEnvelopesByRootReq(roots)
+
+	marshalled, err := req.MarshalSSZ()
+	require.NoError(t, err)
+	require.Equal(t, len(roots)*fieldparams.RootLength, len(marshalled))
+
+	got := &ExecutionPayloadEnvelopesByRootReq{}
+	require.NoError(t, got.UnmarshalSSZ(marshalled))
+	assert.DeepEqual(t, roots, [][32]byte(*got))
+}
+
+func TestExecutionPayloadEnvelopesByRootReq_Limit(t *testing.T) {
+	roots := make([][32]byte, params.BeaconConfig().MaxRequestPayloads+1)
+	req := ExecutionPayloadEnvelopesByRootReq(roots)
+
+	_, err := req.MarshalSSZ()
+	require.ErrorContains(t, "exceeds max size", err)
+
+	buf := make([]byte, (params.BeaconConfig().MaxRequestPayloads+1)*fieldparams.RootLength)
+	got := &ExecutionPayloadEnvelopesByRootReq{}
+	require.ErrorContains(t, "expected buffer with length of up to", got.UnmarshalSSZ(buf))
+}
+
+func TestExecutionPayloadEnvelopesByRootReq_UnmarshalBadSize(t *testing.T) {
+	// Buffer not a multiple of RootLength should fail.
+	buf := make([]byte, fieldparams.RootLength+1)
+	got := &ExecutionPayloadEnvelopesByRootReq{}
+	require.ErrorIs(t, got.UnmarshalSSZ(buf), ssz.ErrIncorrectByteSize)
+}
+
+// ====================================
+// DataColumnsByRootIdentifiers section
+// ====================================
+func generateDataColumnIdentifiers(n int) []*eth.DataColumnsByRootIdentifier {
+	r := make([]*eth.DataColumnsByRootIdentifier, n)
+	for i := range n {
+		r[i] = &eth.DataColumnsByRootIdentifier{
+			BlockRoot: bytesutil.PadTo([]byte{byte(i)}, 32),
+			Columns:   []uint64{uint64(i)},
+		}
+	}
+	return r
+}
+
+func TestDataColumnSidecarsByRootReq_Marshal(t *testing.T) {
+	/*
+		SSZ encoding of DataColumnsByRootIdentifiers is tested in spectests.
+		However, encoding a list of DataColumnsByRootIdentifier is not.
+		We are testing it here.
+
+		Python code to generate the expected value
+
+		# pip install eth2spec
+
+		from eth2spec.utils.ssz import ssz_typing
+
+		Container = ssz_typing.Container
+		List = ssz_typing.List
+
+		Root = ssz_typing.Bytes32
+		ColumnIndex = ssz_typing.uint64
+
+		NUMBER_OF_COLUMNS=128
+
+		class DataColumnsByRootIdentifier(Container):
+			block_root: Root
+			columns: List[ColumnIndex, NUMBER_OF_COLUMNS]
+
+		first = DataColumnsByRootIdentifier(block_root="0x0100000000000000000000000000000000000000000000000000000000000000", columns=[3,5,7])
+		second = DataColumnsByRootIdentifier(block_root="0x0200000000000000000000000000000000000000000000000000000000000000", columns=[])
+		third = DataColumnsByRootIdentifier(block_root="0x0300000000000000000000000000000000000000000000000000000000000000", columns=[6, 4])
+
+		expected = List[DataColumnsByRootIdentifier, 42](first, second, third).encode_bytes().hex()
+	*/
+
+	const expected = "0c000000480000006c00000001000000000000000000000000000000000000000000000000000000000000002400000003000000000000000500000000000000070000000000000002000000000000000000000000000000000000000000000000000000000000002400000003000000000000000000000000000000000000000000000000000000000000002400000006000000000000000400000000000000"
+	identifiers := &DataColumnsByRootIdentifiers{
+		{
+			BlockRoot: bytesutil.PadTo([]byte{1}, fieldparams.RootLength),
+			Columns:   []uint64{3, 5, 7},
+		},
+		{
+			BlockRoot: bytesutil.PadTo([]byte{2}, fieldparams.RootLength),
+			Columns:   []uint64{},
+		},
+		{
+			BlockRoot: bytesutil.PadTo([]byte{3}, fieldparams.RootLength),
+			Columns:   []uint64{6, 4},
+		},
+	}
+
+	marshalled, err := identifiers.MarshalSSZ()
+	require.NoError(t, err)
+
+	actual := hex.EncodeToString(marshalled)
+	require.Equal(t, expected, actual)
+}
+
+func TestDataColumnSidecarsByRootReq_MarshalUnmarshal(t *testing.T) {
+	cases := []struct {
+		name         string
+		ids          []*eth.DataColumnsByRootIdentifier
+		marshalErr   error
+		unmarshalErr error
+		unmarshalMod func([]byte) []byte
+	}{
+		{
+			name: "empty list",
+		},
+		{
+			name: "single item list",
+			ids:  generateDataColumnIdentifiers(1),
+		},
+		{
+			name: "10 item list",
+			ids:  generateDataColumnIdentifiers(10),
+		},
+		{
+			name: "wonky unmarshal size",
+			ids:  generateDataColumnIdentifiers(10),
+			unmarshalMod: func(in []byte) []byte {
+				in = append(in, byte(0))
+				return in
+			},
+			unmarshalErr: ssz.ErrIncorrectListSize,
+		},
+		{
+			name: "size too big",
+			ids:  generateDataColumnIdentifiers(1),
+			unmarshalMod: func(in []byte) []byte {
+				maxLen := params.BeaconConfig().MaxRequestDataColumnSidecars * uint64(dataColumnIdSize)
+				add := make([]byte, maxLen)
+				in = append(in, add...)
+				return in
+			},
+			unmarshalErr: ssz.ErrListTooBig,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			req := DataColumnsByRootIdentifiers(c.ids)
+			bytes, err := req.MarshalSSZ()
+			if c.marshalErr != nil {
+				require.ErrorIs(t, err, c.marshalErr)
+				return
+			}
+
+			require.NoError(t, err)
+			if c.unmarshalMod != nil {
+				bytes = c.unmarshalMod(bytes)
+			}
+
+			got := &DataColumnsByRootIdentifiers{}
+			err = got.UnmarshalSSZ(bytes)
+			if c.unmarshalErr != nil {
+				require.ErrorIs(t, err, c.unmarshalErr)
+				return
+			}
+			require.NoError(t, err)
+
+			require.Equal(t, len(c.ids), len(*got))
+
+			for i, expected := range c.ids {
+				actual := (*got)[i]
+				require.DeepEqual(t, expected, actual)
+			}
+		})
+	}
+
+	// Test MarshalSSZTo
+	req := DataColumnsByRootIdentifiers(generateDataColumnIdentifiers(10))
+	buf := make([]byte, 0)
+	buf, err := req.MarshalSSZTo(buf)
+	require.NoError(t, err)
+	require.Equal(t, len(buf), int(req.SizeSSZ()))
+
+	var unmarshalled DataColumnsByRootIdentifiers
+	err = unmarshalled.UnmarshalSSZ(buf)
+	require.NoError(t, err)
+	require.DeepEqual(t, req, unmarshalled)
+}
+
+func TestMaxSizeSSZMatchesMaxMarshaledSize(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	cfg := params.BeaconConfig()
+
+	blockRoots := make(BeaconBlockByRootsReq, cfg.MaxRequestBlocksDeneb)
+	b, err := blockRoots.MarshalSSZ()
+	require.NoError(t, err)
+	require.Equal(t, len(b), blockRoots.MaxSizeSSZ())
+
+	errMsg := ErrorMessage(make([]byte, 256))
+	b, err = errMsg.MarshalSSZ()
+	require.NoError(t, err)
+	require.Equal(t, len(b), errMsg.MaxSizeSSZ())
+
+	blobIds := BlobSidecarsByRootReq(generateBlobIdentifiers(int(cfg.MaxRequestBlobSidecarsElectra)))
+	b, err = blobIds.MarshalSSZ()
+	require.NoError(t, err)
+	require.Equal(t, len(b), blobIds.MaxSizeSSZ())
+
+	payloadRoots := make(ExecutionPayloadEnvelopesByRootReq, cfg.MaxRequestPayloads)
+	b, err = payloadRoots.MarshalSSZ()
+	require.NoError(t, err)
+	require.Equal(t, len(b), payloadRoots.MaxSizeSSZ())
+
+	columnIds := make(DataColumnsByRootIdentifiers, cfg.MaxRequestBlocksDeneb)
+	for i := range columnIds {
+		columns := make([]uint64, fieldparams.NumberOfColumns)
+		for j := range columns {
+			columns[j] = uint64(j)
+		}
+		columnIds[i] = &eth.DataColumnsByRootIdentifier{
+			BlockRoot: bytesutil.PadTo([]byte{byte(i)}, fieldparams.RootLength),
+			Columns:   columns,
+		}
+	}
+	b, err = columnIds.MarshalSSZ()
+	require.NoError(t, err)
+	require.Equal(t, len(b), columnIds.MaxSizeSSZ())
+
+	rangeReq := &eth.DataColumnSidecarsByRangeRequest{Columns: make([]uint64, fieldparams.NumberOfColumns)}
+	b, err = rangeReq.MarshalSSZ()
+	require.NoError(t, err)
+	require.Equal(t, len(b), rangeReq.MaxSizeSSZ())
 }

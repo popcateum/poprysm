@@ -1,15 +1,16 @@
-package types
+package primitives
 
 import (
 	"fmt"
 
-	fssz "github.com/prysmaticlabs/fastssz"
-	"github.com/prysmaticlabs/prysm/v3/math"
+	"github.com/OffchainLabs/methodical-ssz/ssz"
+
+	"github.com/OffchainLabs/prysm/v7/math"
 )
 
-var _ fssz.HashRoot = (Slot)(0)
-var _ fssz.Marshaler = (*Slot)(nil)
-var _ fssz.Unmarshaler = (*Slot)(nil)
+var _ ssz.HashRoot = (Slot)(0)
+var _ ssz.Marshaler = (*Slot)(nil)
+var _ ssz.Unmarshaler = (*Slot)(nil)
 
 // Slot represents a single slot.
 type Slot uint64
@@ -19,7 +20,7 @@ type Slot uint64
 func (s Slot) Mul(x uint64) Slot {
 	res, err := s.SafeMul(x)
 	if err != nil {
-		panic(err.Error())
+		panic(err.Error()) // lint:nopanic -- Panic is communicated in the godoc commentary.
 	}
 	return res
 }
@@ -48,7 +49,7 @@ func (s Slot) SafeMulSlot(x Slot) (Slot, error) {
 func (s Slot) Div(x uint64) Slot {
 	res, err := s.SafeDiv(x)
 	if err != nil {
-		panic(err.Error())
+		panic(err.Error()) // lint:nopanic -- Panic is communicated in the godoc commentary.
 	}
 	return res
 }
@@ -77,7 +78,7 @@ func (s Slot) SafeDivSlot(x Slot) (Slot, error) {
 func (s Slot) Add(x uint64) Slot {
 	res, err := s.SafeAdd(x)
 	if err != nil {
-		panic(err.Error())
+		panic(err.Error()) // lint:nopanic -- Panic is communicated in the godoc commentary.
 	}
 	return res
 }
@@ -106,7 +107,7 @@ func (s Slot) SafeAddSlot(x Slot) (Slot, error) {
 func (s Slot) Sub(x uint64) Slot {
 	res, err := s.SafeSub(x)
 	if err != nil {
-		panic(err.Error())
+		panic(err.Error()) // lint:nopanic -- Panic is communicated in the godoc commentary.
 	}
 	return res
 }
@@ -124,6 +125,14 @@ func (s Slot) SubSlot(x Slot) Slot {
 	return s.Sub(uint64(x))
 }
 
+// FlooredSubSlot safely subtracts x from the slot, returning 0 if the result would underflow.
+func (s Slot) FlooredSubSlot(x Slot) Slot {
+	if s < x {
+		return 0
+	}
+	return s - x
+}
+
 // SafeSubSlot finds difference between two slot values.
 // In case of arithmetic issues (overflow/underflow/div by zero) error is returned.
 func (s Slot) SafeSubSlot(x Slot) (Slot, error) {
@@ -135,7 +144,7 @@ func (s Slot) SafeSubSlot(x Slot) (Slot, error) {
 func (s Slot) Mod(x uint64) Slot {
 	res, err := s.SafeMod(x)
 	if err != nil {
-		panic(err.Error())
+		panic(err.Error()) // lint:nopanic -- Panic is communicated in the godoc commentary.
 	}
 	return res
 }
@@ -161,11 +170,11 @@ func (s Slot) SafeModSlot(x Slot) (Slot, error) {
 
 // HashTreeRoot --
 func (s Slot) HashTreeRoot() ([32]byte, error) {
-	return fssz.HashWithDefaultHasher(s)
+	return ssz.HashWithDefaultHasher(s)
 }
 
 // HashTreeRootWith --
-func (s Slot) HashTreeRootWith(hh *fssz.Hasher) error {
+func (s Slot) HashTreeRootWith(hh *ssz.Hasher) error {
 	hh.PutUint64(uint64(s))
 	return nil
 }
@@ -175,7 +184,7 @@ func (s *Slot) UnmarshalSSZ(buf []byte) error {
 	if len(buf) != s.SizeSSZ() {
 		return fmt.Errorf("expected buffer of length %d received %d", s.SizeSSZ(), len(buf))
 	}
-	*s = Slot(fssz.UnmarshallUint64(buf))
+	*s = Slot(UnmarshalUint64(buf))
 	return nil
 }
 
@@ -190,7 +199,7 @@ func (s *Slot) MarshalSSZTo(dst []byte) ([]byte, error) {
 
 // MarshalSSZ --
 func (s *Slot) MarshalSSZ() ([]byte, error) {
-	marshalled := fssz.MarshalUint64([]byte{}, uint64(*s))
+	marshalled := MarshalUint64([]byte{}, uint64(*s))
 	return marshalled, nil
 }
 

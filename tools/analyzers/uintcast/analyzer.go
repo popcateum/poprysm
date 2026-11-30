@@ -24,7 +24,7 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-func run(pass *analysis.Pass) (interface{}, error) {
+func run(pass *analysis.Pass) (any, error) {
 	inspection, ok := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	if !ok {
 		return nil, errors.New("analyzer is not type *inspector.Inspector")
@@ -102,6 +102,9 @@ func funcReturnType(obj types.Type) (*types.Basic, bool) {
 	fnTyp, ok := obj.(*types.Signature)
 	if !ok {
 		return nil, ok
+	}
+	if fnTyp.Results().Len() == 0 {
+		return nil, false
 	}
 	return basicType(fnTyp.Results().At(0).Type())
 }

@@ -37,59 +37,45 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fjl/memsize/memsizeui"
-	log "github.com/sirupsen/logrus"
 	"github.com/urfave/cli/v2"
 )
 
 // Handler is the global debugging handler.
 var Handler = new(HandlerT)
 
-// Memsize is the memsizeui Handler(?).
-var Memsize memsizeui.Handler
 var (
 	// PProfFlag to enable pprof HTTP server.
 	PProfFlag = &cli.BoolFlag{
 		Name:  "pprof",
-		Usage: "Enable the pprof HTTP server",
+		Usage: "Enables the pprof HTTP server.",
 	}
 	// PProfPortFlag to specify HTTP server listening port.
 	PProfPortFlag = &cli.IntFlag{
 		Name:  "pprofport",
-		Usage: "pprof HTTP server listening port",
+		Usage: "pprof HTTP server listening port.",
 		Value: 6060,
 	}
 	// PProfAddrFlag to specify HTTP server address.
 	PProfAddrFlag = &cli.StringFlag{
 		Name:  "pprofaddr",
-		Usage: "pprof HTTP server listening interface",
+		Usage: "pprof HTTP server listening interface.",
 		Value: "127.0.0.1",
 	}
 	// MemProfileRateFlag to specify the mem profiling rate.
 	MemProfileRateFlag = &cli.IntFlag{
 		Name:  "memprofilerate",
-		Usage: "Turn on memory profiling with the given rate",
+		Usage: "Turns on memory profiling with the given rate.",
 		Value: runtime.MemProfileRate,
 	}
 	// MutexProfileFractionFlag to specify the mutex profiling rate.
 	MutexProfileFractionFlag = &cli.IntFlag{
 		Name:  "mutexprofilefraction",
-		Usage: "Turn on mutex profiling with the given rate",
+		Usage: "Turns on mutex profiling with the given rate.",
 	}
 	// BlockProfileRateFlag to specify the block profiling rate.
 	BlockProfileRateFlag = &cli.IntFlag{
 		Name:  "blockprofilerate",
-		Usage: "Turn on block profiling with the given rate",
-	}
-	// CPUProfileFlag to specify where to write the CPU profile.
-	CPUProfileFlag = &cli.StringFlag{
-		Name:  "cpuprofile",
-		Usage: "Write CPU profile to the given file",
-	}
-	// TraceFlag to specify where to write the trace execution profile.
-	TraceFlag = &cli.StringFlag{
-		Name:  "trace",
-		Usage: "Write execution trace to the given file",
+		Usage: "Turns on block profiling with the given rate.",
 	}
 )
 
@@ -331,17 +317,6 @@ func Setup(ctx *cli.Context) error {
 	if ctx.IsSet(MutexProfileFractionFlag.Name) {
 		runtime.SetMutexProfileFraction(ctx.Int(MutexProfileFractionFlag.Name))
 	}
-	if traceFile := ctx.String(TraceFlag.Name); traceFile != "" {
-		if err := Handler.StartGoTrace(TraceFlag.Name); err != nil {
-			return err
-		}
-	}
-	if cpuFile := ctx.String(CPUProfileFlag.Name); cpuFile != "" {
-		if err := Handler.StartCPUProfile(cpuFile); err != nil {
-			return err
-		}
-	}
-
 	// pprof server
 	if ctx.Bool(PProfFlag.Name) {
 		address := fmt.Sprintf("%s:%d", ctx.String(PProfAddrFlag.Name), ctx.Int(PProfPortFlag.Name))
@@ -351,26 +326,14 @@ func Setup(ctx *cli.Context) error {
 }
 
 func startPProf(address string) {
-	http.Handle("/memsize/", http.StripPrefix("/memsize", &Memsize))
 	log.WithField("addr", fmt.Sprintf("http://%s/debug/pprof", address)).Info("Starting pprof server")
 	go func() {
-		if err := http.ListenAndServe(address, nil); err != nil {
+		srv := &http.Server{
+			Addr:              address,
+			ReadHeaderTimeout: 3 * time.Second,
+		}
+		if err := srv.ListenAndServe(); err != nil {
 			log.Error("Failure in running pprof server", "err", err)
 		}
 	}()
-}
-
-// Exit stops all running profiles, flushing their output to the
-// respective file.
-func Exit(ctx *cli.Context) {
-	if traceFile := ctx.String(TraceFlag.Name); traceFile != "" {
-		if err := Handler.StopGoTrace(); err != nil {
-			log.WithError(err).Error("Failed to stop go tracing")
-		}
-	}
-	if cpuFile := ctx.String(CPUProfileFlag.Name); cpuFile != "" {
-		if err := Handler.StopCPUProfile(); err != nil {
-			log.WithError(err).Error("Failed to stop CPU profiling")
-		}
-	}
 }

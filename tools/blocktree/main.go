@@ -1,11 +1,11 @@
-/**
- * Block tree graph viz
- *
- * Given a DB, start slot and end slot. This tool computes the graphviz data
- * needed to construct the block tree in graphviz data format. Then one can paste
- * the data in a Graph rendering engine (ie. http://www.webgraphviz.com/) to see the visual format.
-
- */
+/*
+*
+  - Block tree graph viz
+    *
+  - Given a DB, start slot and end slot. This tool computes the graphviz data
+  - needed to construct the block tree in graphviz data format. Then one can paste
+  - the data in a Graph rendering engine (ie. http://www.webgraphviz.com/) to see the visual format.
+*/
 package main
 
 import (
@@ -15,10 +15,10 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/db/filters"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/db/kv"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
 	"github.com/emicklei/dot"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/db"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/db/filters"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
 )
 
 var (
@@ -37,7 +37,7 @@ type node struct {
 
 func main() {
 	flag.Parse()
-	database, err := db.NewDB(context.Background(), *datadir)
+	database, err := kv.NewKVStore(context.Background(), *datadir)
 	if err != nil {
 		panic(err)
 	}
@@ -46,8 +46,8 @@ func main() {
 	graph.Attr("rankdir", "RL")
 	graph.Attr("labeljust", "l")
 
-	startSlot := types.Slot(*startSlot)
-	endSlot := types.Slot(*endSlot)
+	startSlot := primitives.Slot(*startSlot)
+	endSlot := primitives.Slot(*endSlot)
 	filter := filters.NewFilter().SetStartSlot(startSlot).SetEndSlot(endSlot)
 	blks, roots, err := database.Blocks(context.Background(), filter)
 	if err != nil {
@@ -56,7 +56,7 @@ func main() {
 
 	// Construct nodes
 	m := make(map[[32]byte]*node)
-	for i := 0; i < len(blks); i++ {
+	for i := range blks {
 		b := blks[i]
 		r := roots[i]
 		m[r] = &node{score: make(map[uint64]bool)}

@@ -3,7 +3,7 @@ package ineffassign
 import (
 	"testing"
 
-	"github.com/prysmaticlabs/prysm/v3/build/bazel"
+	"github.com/OffchainLabs/prysm/v7/build/bazel"
 	"golang.org/x/tools/go/analysis/analysistest"
 )
 

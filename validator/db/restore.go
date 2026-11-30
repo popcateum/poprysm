@@ -5,11 +5,11 @@ import (
 	"path"
 	"strings"
 
+	"github.com/OffchainLabs/prysm/v7/cmd"
+	"github.com/OffchainLabs/prysm/v7/io/file"
+	"github.com/OffchainLabs/prysm/v7/io/prompt"
+	"github.com/OffchainLabs/prysm/v7/validator/db/kv"
 	"github.com/pkg/errors"
-	"github.com/prysmaticlabs/prysm/v3/cmd"
-	"github.com/prysmaticlabs/prysm/v3/io/file"
-	"github.com/prysmaticlabs/prysm/v3/io/prompt"
-	"github.com/prysmaticlabs/prysm/v3/validator/db/kv"
 	"github.com/urfave/cli/v2"
 )
 
@@ -21,7 +21,13 @@ func Restore(cliCtx *cli.Context) error {
 	sourceFile := cliCtx.String(cmd.RestoreSourceFileFlag.Name)
 	targetDir := cliCtx.String(cmd.RestoreTargetDirFlag.Name)
 
-	if file.FileExists(path.Join(targetDir, kv.ProtectionDbFileName)) {
+	dbFilePath := path.Join(targetDir, kv.ProtectionDbFileName)
+	exists, err := file.Exists(dbFilePath, file.Regular)
+	if err != nil {
+		return errors.Wrapf(err, "could not check if file exists at %s", dbFilePath)
+	}
+
+	if exists {
 		resp, err := prompt.ValidatePrompt(
 			os.Stdin, dbExistsYesNoPrompt, prompt.ValidateYesOrNo,
 		)

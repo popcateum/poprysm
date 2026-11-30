@@ -3,14 +3,12 @@ package initialsync
 import (
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"time"
 
-	"github.com/libp2p/go-libp2p/core/peer"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/interfaces"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	prysmTime "github.com/prysmaticlabs/prysm/v3/time"
-	"github.com/prysmaticlabs/prysm/v3/time/slots"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	prysmTime "github.com/OffchainLabs/prysm/v7/time"
+	"github.com/OffchainLabs/prysm/v7/time/slots"
 )
 
 const (
@@ -34,8 +32,8 @@ type eventID uint8
 
 // stateMachineManager is a collection of managed FSMs.
 type stateMachineManager struct {
-	keys     []types.Slot
-	machines map[types.Slot]*stateMachine
+	keys     []primitives.Slot
+	machines map[primitives.Slot]*stateMachine
 	handlers map[stateID]map[eventID]eventHandlerFn
 }
 
@@ -43,21 +41,20 @@ type stateMachineManager struct {
 // Each FSM allows deterministic state transitions: State(S) x Event(E) -> Actions (A), State(S').
 type stateMachine struct {
 	smm     *stateMachineManager
-	start   types.Slot
+	start   primitives.Slot
 	state   stateID
-	pid     peer.ID
-	blocks  []interfaces.SignedBeaconBlock
+	fetched fetchRequestResponse
 	updated time.Time
 }
 
 // eventHandlerFn is an event handler function's signature.
-type eventHandlerFn func(m *stateMachine, data interface{}) (newState stateID, err error)
+type eventHandlerFn func(m *stateMachine, data any) (newState stateID, err error)
 
 // newStateMachineManager returns fully initialized state machine manager.
 func newStateMachineManager() *stateMachineManager {
 	return &stateMachineManager{
-		keys:     make([]types.Slot, 0, lookaheadSteps),
-		machines: make(map[types.Slot]*stateMachine, lookaheadSteps),
+		keys:     make([]primitives.Slot, 0, lookaheadSteps),
+		machines: make(map[primitives.Slot]*stateMachine, lookaheadSteps),
 		handlers: make(map[stateID]map[eventID]eventHandlerFn),
 	}
 }
@@ -73,12 +70,12 @@ func (smm *stateMachineManager) addEventHandler(event eventID, state stateID, fn
 }
 
 // addStateMachine allocates memory for new FSM.
-func (smm *stateMachineManager) addStateMachine(startSlot types.Slot) *stateMachine {
+func (smm *stateMachineManager) addStateMachine(startSlot primitives.Slot) *stateMachine {
 	smm.machines[startSlot] = &stateMachine{
 		smm:     smm,
 		start:   startSlot,
 		state:   stateNew,
-		blocks:  []interfaces.SignedBeaconBlock{},
+		fetched: fetchRequestResponse{},
 		updated: prysmTime.Now(),
 	}
 	smm.recalculateMachineAttribs()
@@ -86,11 +83,11 @@ func (smm *stateMachineManager) addStateMachine(startSlot types.Slot) *stateMach
 }
 
 // removeStateMachine frees memory of a processed/finished FSM.
-func (smm *stateMachineManager) removeStateMachine(startSlot types.Slot) error {
+func (smm *stateMachineManager) removeStateMachine(startSlot primitives.Slot) error {
 	if _, ok := smm.machines[startSlot]; !ok {
 		return fmt.Errorf("state for machine %v is not found", startSlot)
 	}
-	smm.machines[startSlot].blocks = nil
+	smm.machines[startSlot].fetched = fetchRequestResponse{}
 	delete(smm.machines, startSlot)
 	smm.recalculateMachineAttribs()
 	return nil
@@ -109,24 +106,22 @@ func (smm *stateMachineManager) removeAllStateMachines() error {
 
 // recalculateMachineAttribs updates cached attributes, which are used for efficiency.
 func (smm *stateMachineManager) recalculateMachineAttribs() {
-	keys := make([]types.Slot, 0, lookaheadSteps)
+	keys := make([]primitives.Slot, 0, lookaheadSteps)
 	for key := range smm.machines {
 		keys = append(keys, key)
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		return keys[i] < keys[j]
-	})
+	slices.Sort(keys)
 	smm.keys = keys
 }
 
 // findStateMachine returns a state machine for a given start slot (if exists).
-func (smm *stateMachineManager) findStateMachine(startSlot types.Slot) (*stateMachine, bool) {
+func (smm *stateMachineManager) findStateMachine(startSlot primitives.Slot) (*stateMachine, bool) {
 	fsm, ok := smm.machines[startSlot]
 	return fsm, ok
 }
 
 // highestStartSlot returns the start slot for the latest known state machine.
-func (smm *stateMachineManager) highestStartSlot() (types.Slot, error) {
+func (smm *stateMachineManager) highestStartSlot() (primitives.Slot, error) {
 	if len(smm.keys) == 0 {
 		return 0, errors.New("no state machine exist")
 	}
@@ -162,7 +157,7 @@ func (m *stateMachine) setState(name stateID) {
 }
 
 // trigger invokes the event handler on a given state machine.
-func (m *stateMachine) trigger(event eventID, data interface{}) error {
+func (m *stateMachine) trigger(event eventID, data any) error {
 	handlers, ok := m.smm.handlers[m.state]
 	if !ok {
 		return fmt.Errorf("no event handlers registered for event: %v, state: %v", event, m.state)
@@ -185,6 +180,10 @@ func (m *stateMachine) isFirst() bool {
 // isLast checks whether a given machine has the highest start slot.
 func (m *stateMachine) isLast() bool {
 	return m.start == m.smm.keys[len(m.smm.keys)-1]
+}
+
+func (m *stateMachine) numFetched() int {
+	return len(m.fetched.bwb)
 }
 
 // String returns human-readable representation of a FSM state.

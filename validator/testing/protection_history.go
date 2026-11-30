@@ -3,27 +3,27 @@ package testing
 import (
 	"fmt"
 
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls"
-	"github.com/prysmaticlabs/prysm/v3/crypto/rand"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	"github.com/prysmaticlabs/prysm/v3/validator/db/kv"
-	"github.com/prysmaticlabs/prysm/v3/validator/slashing-protection-history/format"
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls"
+	"github.com/OffchainLabs/prysm/v7/crypto/rand"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	"github.com/OffchainLabs/prysm/v7/validator/db/common"
+	"github.com/OffchainLabs/prysm/v7/validator/slashing-protection-history/format"
 )
 
 // MockSlashingProtectionJSON creates a mock, full slashing protection JSON struct
 // using attesting and proposing histories provided.
 func MockSlashingProtectionJSON(
 	publicKeys [][fieldparams.BLSPubkeyLength]byte,
-	attestingHistories [][]*kv.AttestationRecord,
-	proposalHistories []kv.ProposalHistoryForPubkey,
+	attestingHistories [][]*common.AttestationRecord,
+	proposalHistories []common.ProposalHistoryForPubkey,
 ) (*format.EIPSlashingProtectionFormat, error) {
 	standardProtectionFormat := &format.EIPSlashingProtectionFormat{}
 	standardProtectionFormat.Metadata.GenesisValidatorsRoot = fmt.Sprintf("%#x", bytesutil.PadTo([]byte{32}, 32))
 	standardProtectionFormat.Metadata.InterchangeFormatVersion = format.InterchangeFormatVersion
-	for i := 0; i < len(publicKeys); i++ {
+	for i := range publicKeys {
 		data := &format.ProtectionData{
 			Pubkey: fmt.Sprintf("%#x", publicKeys[i]),
 		}
@@ -52,42 +52,42 @@ func MockSlashingProtectionJSON(
 
 // MockAttestingAndProposalHistories given a number of validators, creates mock attesting
 // and proposing histories within WEAK_SUBJECTIVITY_PERIOD bounds.
-func MockAttestingAndProposalHistories(pubkeys [][fieldparams.BLSPubkeyLength]byte) ([][]*kv.AttestationRecord, []kv.ProposalHistoryForPubkey) {
+func MockAttestingAndProposalHistories(pubkeys [][fieldparams.BLSPubkeyLength]byte) ([][]*common.AttestationRecord, []common.ProposalHistoryForPubkey) {
 	// deduplicate and transform them into our internal format.
 	numValidators := len(pubkeys)
-	attData := make([][]*kv.AttestationRecord, numValidators)
-	proposalData := make([]kv.ProposalHistoryForPubkey, numValidators)
+	attData := make([][]*common.AttestationRecord, numValidators)
+	proposalData := make([]common.ProposalHistoryForPubkey, numValidators)
 	gen := rand.NewGenerator()
-	for v := 0; v < numValidators; v++ {
-		latestTarget := types.Epoch(gen.Intn(int(params.BeaconConfig().WeakSubjectivityPeriod) / 1000))
-		// If 0, we change the value to 1 as the we compute source by doing (target-1)
+	for v := range numValidators {
+		latestTarget := primitives.Epoch(gen.Intn(int(params.BeaconConfig().WeakSubjectivityPeriod) / 1000))
+		// If 0, we change the value to 1 as we compute source by doing (target-1)
 		// to prevent any underflows in this setup helper.
 		if latestTarget == 0 {
 			latestTarget = 1
 		}
-		historicalAtts := make([]*kv.AttestationRecord, 0)
-		proposals := make([]kv.Proposal, 0)
-		for i := types.Epoch(1); i < latestTarget; i++ {
-			signingRoot := [32]byte{}
+		historicalAtts := make([]*common.AttestationRecord, 0)
+		proposals := make([]common.Proposal, 0)
+		for i := primitives.Epoch(1); i < latestTarget; i++ {
+			var signingRoot [32]byte
 			signingRootStr := fmt.Sprintf("%d", i)
 			copy(signingRoot[:], signingRootStr)
-			historicalAtts = append(historicalAtts, &kv.AttestationRecord{
+			historicalAtts = append(historicalAtts, &common.AttestationRecord{
 				Source:      i - 1,
 				Target:      i,
-				SigningRoot: signingRoot,
+				SigningRoot: signingRoot[:],
 				PubKey:      pubkeys[v],
 			})
 		}
-		for i := types.Epoch(1); i <= latestTarget; i++ {
-			signingRoot := [32]byte{}
+		for i := primitives.Epoch(1); i <= latestTarget; i++ {
+			var signingRoot [32]byte
 			signingRootStr := fmt.Sprintf("%d", i)
 			copy(signingRoot[:], signingRootStr)
-			proposals = append(proposals, kv.Proposal{
-				Slot:        types.Slot(i),
+			proposals = append(proposals, common.Proposal{
+				Slot:        primitives.Slot(i),
 				SigningRoot: signingRoot[:],
 			})
 		}
-		proposalData[v] = kv.ProposalHistoryForPubkey{Proposals: proposals}
+		proposalData[v] = common.ProposalHistoryForPubkey{Proposals: proposals}
 		attData[v] = historicalAtts
 	}
 	return attData, proposalData
@@ -96,7 +96,7 @@ func MockAttestingAndProposalHistories(pubkeys [][fieldparams.BLSPubkeyLength]by
 // CreateRandomPubKeys --
 func CreateRandomPubKeys(numValidators int) ([][fieldparams.BLSPubkeyLength]byte, error) {
 	pubKeys := make([][fieldparams.BLSPubkeyLength]byte, numValidators)
-	for i := 0; i < numValidators; i++ {
+	for i := range numValidators {
 		randKey, err := bls.RandKey()
 		if err != nil {
 			return nil, err
@@ -109,7 +109,7 @@ func CreateRandomPubKeys(numValidators int) ([][fieldparams.BLSPubkeyLength]byte
 // CreateMockRoots --
 func CreateMockRoots(numRoots int) [][32]byte {
 	roots := make([][32]byte, numRoots)
-	for i := 0; i < numRoots; i++ {
+	for i := range numRoots {
 		var rt [32]byte
 		copy(rt[:], fmt.Sprintf("%d", i))
 	}

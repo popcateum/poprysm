@@ -2,17 +2,12 @@ package ssz_test
 
 import (
 	"reflect"
-	"strconv"
 	"testing"
 
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	"github.com/prysmaticlabs/prysm/v3/crypto/hash"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	"github.com/prysmaticlabs/prysm/v3/encoding/ssz"
-	enginev1 "github.com/prysmaticlabs/prysm/v3/proto/engine/v1"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/encoding/ssz"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
 )
 
 func TestUint64Root(t *testing.T) {
@@ -20,32 +15,6 @@ func TestUint64Root(t *testing.T) {
 	expected := [32]byte{210, 2, 150, 73, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
 
 	result := ssz.Uint64Root(uintVal)
-	assert.Equal(t, expected, result)
-}
-
-func TestForkRoot(t *testing.T) {
-	testFork := ethpb.Fork{
-		PreviousVersion: []byte{123},
-		CurrentVersion:  []byte{124},
-		Epoch:           1234567890,
-	}
-	expected := [32]byte{19, 46, 77, 103, 92, 175, 247, 33, 100, 64, 17, 111, 199, 145, 69, 38, 217, 112, 6, 16, 149, 201, 225, 144, 192, 228, 197, 172, 157, 78, 114, 140}
-
-	result, err := ssz.ForkRoot(&testFork)
-	require.NoError(t, err)
-	assert.Equal(t, expected, result)
-}
-
-func TestCheckPointRoot(t *testing.T) {
-	testHasher := hash.CustomSHA256Hasher()
-	testCheckpoint := ethpb.Checkpoint{
-		Epoch: 1234567890,
-		Root:  []byte{222},
-	}
-	expected := [32]byte{228, 65, 39, 109, 183, 249, 167, 232, 125, 239, 25, 155, 207, 4, 84, 174, 176, 229, 175, 224, 62, 33, 215, 254, 170, 220, 132, 65, 246, 128, 68, 194}
-
-	result, err := ssz.CheckpointRoot(testHasher, &testCheckpoint)
-	require.NoError(t, err)
 	assert.Equal(t, expected, result)
 }
 
@@ -67,132 +36,53 @@ func TestSlashingsRoot(t *testing.T) {
 	assert.Equal(t, expected, result)
 }
 
-func TestTransactionsRoot(t *testing.T) {
+func TestByteSliceRoot(t *testing.T) {
 	tests := []struct {
-		name    string
-		txs     [][]byte
-		want    [32]byte
-		wantErr bool
+		name      string
+		slice     []byte
+		maxLength uint64
+		want      [32]byte
+		wantErr   bool
 	}{
 		{
-			name: "nil",
-			txs:  nil,
-			want: [32]byte{127, 254, 36, 30, 166, 1, 135, 253, 176, 24, 123, 250, 34, 222, 53, 209, 249, 190, 215, 171, 6, 29, 148, 1, 253, 71, 227, 74, 84, 251, 237, 225},
+			name:  "nil",
+			slice: nil,
+			want:  [32]byte{245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75},
 		},
 		{
-			name: "empty",
-			txs:  [][]byte{},
-			want: [32]byte{127, 254, 36, 30, 166, 1, 135, 253, 176, 24, 123, 250, 34, 222, 53, 209, 249, 190, 215, 171, 6, 29, 148, 1, 253, 71, 227, 74, 84, 251, 237, 225},
+			name:  "empty",
+			slice: []byte{},
+			want:  [32]byte{245, 165, 253, 66, 209, 106, 32, 48, 39, 152, 239, 110, 211, 9, 151, 155, 67, 0, 61, 35, 32, 217, 240, 232, 234, 152, 49, 169, 39, 89, 251, 75},
 		},
 		{
-			name: "one tx",
-			txs:  [][]byte{{1, 2, 3}},
-			want: [32]byte{102, 209, 140, 87, 217, 28, 68, 12, 133, 42, 77, 136, 191, 18, 234, 105, 166, 228, 216, 235, 230, 95, 200, 73, 85, 33, 134, 254, 219, 97, 82, 209},
+			name:  "byte slice 3 values",
+			slice: []byte{1, 2, 3},
+			want:  [32]byte{20, 159, 26, 252, 247, 204, 44, 159, 161, 135, 211, 195, 106, 59, 220, 149, 199, 163, 228, 155, 113, 118, 64, 126, 173, 223, 102, 1, 241, 158, 164, 185},
 		},
 		{
-			name: "max txs",
-			txs: func() [][]byte {
-				var txs [][]byte
-				for i := 0; i < fieldparams.MaxTxsPerPayloadLength; i++ {
-					txs = append(txs, []byte{})
-				}
-				return txs
-			}(),
-			want: [32]byte{13, 66, 254, 206, 203, 58, 48, 133, 78, 218, 48, 231, 120, 90, 38, 72, 73, 137, 86, 9, 31, 213, 185, 101, 103, 144, 0, 236, 225, 57, 47, 244},
+			name:  "byte slice 32 values",
+			slice: []byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32},
+			want:  [32]byte{7, 30, 46, 77, 237, 240, 59, 126, 232, 232, 232, 6, 145, 210, 31, 18, 117, 12, 217, 40, 204, 141, 90, 236, 241, 128, 221, 45, 126, 39, 39, 202},
 		},
 		{
-			name: "exceed max txs",
-			txs: func() [][]byte {
-				var txs [][]byte
-				for i := 0; i < fieldparams.MaxTxsPerPayloadLength+1; i++ {
-					txs = append(txs, []byte{})
-				}
-				return txs
-			}(),
+			name:    "over max length",
+			slice:   make([]byte, fieldparams.RootLength+1),
+			want:    [32]byte{},
 			wantErr: true,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ssz.TransactionsRoot(tt.txs)
+			if tt.maxLength == 0 {
+				tt.maxLength = fieldparams.RootLength
+			}
+			got, err := ssz.ByteSliceRoot(tt.slice, tt.maxLength)
 			if (err != nil) != tt.wantErr {
-				t.Errorf("TransactionsRoot() error = %v, wantErr %v", err, tt.wantErr)
+				t.Errorf("ByteSliceRoot() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
 			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("TransactionsRoot() got = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestWithdrawalQueueRoot(t *testing.T) {
-	const limit = 16
-	tests := []struct {
-		name    string
-		ws      []*enginev1.Withdrawal
-		want    [32]byte
-		wantErr bool
-	}{
-		{
-			name: "nil",
-			ws:   nil,
-			want: [32]byte{121, 41, 48, 187, 213, 186, 172, 67, 188, 199, 152, 238, 73, 170, 129, 133, 239, 118, 187, 59, 68, 186, 98, 185, 29, 134, 174, 86, 158, 75, 181, 53},
-		},
-		{
-			name: "empty",
-			ws:   []*enginev1.Withdrawal{},
-			want: [32]byte{121, 41, 48, 187, 213, 186, 172, 67, 188, 199, 152, 238, 73, 170, 129, 133, 239, 118, 187, 59, 68, 186, 98, 185, 29, 134, 174, 86, 158, 75, 181, 53},
-		},
-		{
-			name: "one",
-			ws: []*enginev1.Withdrawal{{
-				WithdrawalIndex:  123,
-				ExecutionAddress: bytesutil.PadTo([]byte("address"), 20),
-				Amount:           123,
-			}},
-			want: [32]byte{242, 16, 137, 49, 219, 35, 236, 39, 191, 96, 52, 104, 35, 98, 250, 177, 189, 65, 113, 185, 51, 107, 115, 26, 229, 168, 40, 189, 200, 152, 225, 24},
-		},
-		{
-			name: "max withdrawals",
-			ws: func() []*enginev1.Withdrawal {
-				var ws []*enginev1.Withdrawal
-				for i := 0; i < limit; i++ {
-					ws = append(ws, &enginev1.Withdrawal{
-						WithdrawalIndex:  uint64(i),
-						ExecutionAddress: bytesutil.PadTo([]byte("address"+strconv.Itoa(i)), 20),
-						Amount:           uint64(i),
-					})
-				}
-				return ws
-			}(),
-			want: [32]byte{252, 43, 118, 69, 222, 73, 222, 196, 52, 234, 247, 49, 98, 54, 19, 146, 204, 246, 12, 139, 179, 167, 117, 216, 77, 159, 84, 154, 9, 103, 28, 226},
-		},
-		{
-			name: "exceed max withdrawals",
-			ws: func() []*enginev1.Withdrawal {
-				var ws []*enginev1.Withdrawal
-				for i := 0; i < limit+1; i++ {
-					ws = append(ws, &enginev1.Withdrawal{
-						WithdrawalIndex:  uint64(i),
-						ExecutionAddress: bytesutil.PadTo([]byte("address"+strconv.Itoa(i)), 20),
-						Amount:           uint64(i),
-					})
-				}
-				return ws
-			}(),
-			wantErr: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := ssz.WithdrawalSliceRoot(hash.CustomSHA256Hasher(), tt.ws, limit)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("error = %v, wantErr = %v", err, tt.wantErr)
-				return
-			}
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("got = %v, want %v", got, tt.want)
+				t.Errorf("ByteSliceRoot() got = %v, want %v", got, tt.want)
 			}
 		})
 	}

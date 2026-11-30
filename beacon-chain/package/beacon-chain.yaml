@@ -10,7 +10,7 @@ http-web3provider: http://localhost:8545
 # Optional tuning parameters
 # For full list, see https://docs.prylabs.network/docs/prysm-usage/parameters
 
-# p2p-max-peers: The max number of p2p peers to maintain. Default: 100
+# p2p-max-peers: The max number of p2p peers to maintain. Default: 45
 # block-batch-limit: The amount of blocks the local peer is bounded to request and respond to in a batch. Default: 64
 # block-batch-limit-burst-factor: The factor by which block batch limit may increase on burst. Default: 10
 # p2p-udp-port: The port used by discv5. Default: 12000

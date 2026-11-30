@@ -1,3 +1,5 @@
+//go:build minimal
+
 package validator
 
 import (
@@ -6,31 +8,32 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prysmaticlabs/go-bitfield"
-	mock "github.com/prysmaticlabs/prysm/v3/beacon-chain/blockchain/testing"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/helpers"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/signing"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/operations/attestations"
-	mockp2p "github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/testing"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/state"
-	state_native "github.com/prysmaticlabs/prysm/v3/beacon-chain/state/state-native"
-	mockSync "github.com/prysmaticlabs/prysm/v3/beacon-chain/sync/initial-sync/testing"
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1/attestation"
-	attaggregation "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1/attestation/aggregation/attestations"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
+	"github.com/OffchainLabs/go-bitfield"
+	mock "github.com/OffchainLabs/prysm/v7/beacon-chain/blockchain/testing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/helpers"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/signing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/operations/attestations"
+	mockp2p "github.com/OffchainLabs/prysm/v7/beacon-chain/p2p/testing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/rpc/core"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
+	state_native "github.com/OffchainLabs/prysm/v7/beacon-chain/state/state-native"
+	mockSync "github.com/OffchainLabs/prysm/v7/beacon-chain/sync/initial-sync/testing"
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1/attestation"
+	attaggregation "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1/attestation/aggregation/attestations"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
 )
 
 func TestSubmitAggregateAndProof_Syncing(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 
-	s, err := state_native.InitializeFromProtoUnsafePhase0(&ethpb.BeaconState{})
+	s, err := state_native.NewUnsafe(&ethpb.BeaconState{})
 	require.NoError(t, err)
 
 	aggregatorServer := &Server{
@@ -45,9 +48,9 @@ func TestSubmitAggregateAndProof_Syncing(t *testing.T) {
 }
 
 func TestSubmitAggregateAndProof_CantFindValidatorIndex(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 
-	s, err := state_native.InitializeFromProtoPhase0(&ethpb.BeaconState{
+	s, err := state_native.New(&ethpb.BeaconState{
 		RandaoMixes: make([][]byte, params.BeaconConfig().EpochsPerHistoricalVector),
 	})
 	require.NoError(t, err)
@@ -68,13 +71,13 @@ func TestSubmitAggregateAndProof_CantFindValidatorIndex(t *testing.T) {
 }
 
 func TestSubmitAggregateAndProof_IsAggregatorAndNoAtts(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 
-	s, err := state_native.InitializeFromProtoPhase0(&ethpb.BeaconState{
+	s, err := state_native.New(&ethpb.BeaconState{
 		RandaoMixes: make([][]byte, params.BeaconConfig().EpochsPerHistoricalVector),
 		Validators: []*ethpb.Validator{
-			{PublicKey: pubKey(0)},
-			{PublicKey: pubKey(1)},
+			{PublicKey: pubKey(0), ExitEpoch: params.BeaconConfig().FarFutureEpoch},
+			{PublicKey: pubKey(1), ExitEpoch: params.BeaconConfig().FarFutureEpoch},
 		},
 	})
 	require.NoError(t, err)
@@ -104,7 +107,7 @@ func TestSubmitAggregateAndProof_UnaggregateOk(t *testing.T) {
 	c.TargetAggregatorsPerCommittee = 16
 	params.OverrideBeaconConfig(c)
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	beaconState, privKeys := util.DeterministicGenesisState(t, 32)
 	att0, err := generateUnaggregatedAtt(beaconState, 0, privKeys)
@@ -139,7 +142,7 @@ func TestSubmitAggregateAndProof_AggregateOk(t *testing.T) {
 	c.TargetAggregatorsPerCommittee = 16
 	params.OverrideBeaconConfig(c)
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	beaconState, privKeys := util.DeterministicGenesisState(t, 32)
 	att0, err := generateAtt(beaconState, 0, privKeys)
@@ -185,7 +188,7 @@ func TestSubmitAggregateAndProof_AggregateNotOk(t *testing.T) {
 	c.TargetAggregatorsPerCommittee = 16
 	params.OverrideBeaconConfig(c)
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	beaconState, _ := util.DeterministicGenesisState(t, 32)
 	require.NoError(t, beaconState.SetSlot(beaconState.Slot()+params.BeaconConfig().MinAttestationInclusionDelay))
@@ -221,17 +224,17 @@ func generateAtt(state state.ReadOnlyBeaconState, index uint64, privKeys []bls.S
 		Data:            &ethpb.AttestationData{CommitteeIndex: 1},
 		AggregationBits: aggBits,
 	})
-	committee, err := helpers.BeaconCommitteeFromState(context.Background(), state, att.Data.Slot, att.Data.CommitteeIndex)
+	committee, err := helpers.BeaconCommitteeFromState(context.TODO(), state, att.Data.Slot, att.Data.CommitteeIndex)
 	if err != nil {
 		return nil, err
 	}
-	attestingIndices, err := attestation.AttestingIndices(att.AggregationBits, committee)
+	attestingIndices, err := attestation.AttestingIndices(att, committee)
 	if err != nil {
 		return nil, err
 	}
 
 	sigs := make([]bls.Signature, len(attestingIndices))
-	zeroSig := [96]byte{}
+	var zeroSig [96]byte
 	att.Signature = zeroSig[:]
 
 	for i, indice := range attestingIndices {
@@ -260,11 +263,11 @@ func generateUnaggregatedAtt(state state.ReadOnlyBeaconState, index uint64, priv
 		},
 		AggregationBits: aggBits,
 	})
-	committee, err := helpers.BeaconCommitteeFromState(context.Background(), state, att.Data.Slot, att.Data.CommitteeIndex)
+	committee, err := helpers.BeaconCommitteeFromState(context.TODO(), state, att.Data.Slot, att.Data.CommitteeIndex)
 	if err != nil {
 		return nil, err
 	}
-	attestingIndices, err := attestation.AttestingIndices(att.AggregationBits, committee)
+	attestingIndices, err := attestation.AttestingIndices(att, committee)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +277,7 @@ func generateUnaggregatedAtt(state state.ReadOnlyBeaconState, index uint64, priv
 	}
 
 	sigs := make([]bls.Signature, len(attestingIndices))
-	zeroSig := [96]byte{}
+	var zeroSig [96]byte
 	att.Signature = zeroSig[:]
 
 	for i, indice := range attestingIndices {
@@ -297,7 +300,7 @@ func TestSubmitAggregateAndProof_PreferOwnAttestation(t *testing.T) {
 	c.TargetAggregatorsPerCommittee = 16
 	params.OverrideBeaconConfig(c)
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// This test creates 3 attestations. 0 and 2 have the same attestation data and can be
 	// aggregated. 1 has the validator's signature making this request and that is the expected
@@ -335,7 +338,7 @@ func TestSubmitAggregateAndProof_PreferOwnAttestation(t *testing.T) {
 	pubKey := v.PublicKey
 	req := &ethpb.AggregateSelectionRequest{CommitteeIndex: 1, SlotSignature: sig.Marshal(), PublicKey: pubKey}
 
-	err = aggregatorServer.AttPool.SaveAggregatedAttestations([]*ethpb.Attestation{
+	err = aggregatorServer.AttPool.SaveAggregatedAttestations([]ethpb.Att{
 		att0,
 		att1,
 		att2,
@@ -353,7 +356,7 @@ func TestSubmitAggregateAndProof_SelectsMostBitsWhenOwnAttestationNotPresent(t *
 	c.TargetAggregatorsPerCommittee = 16
 	params.OverrideBeaconConfig(c)
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// This test creates two distinct attestations, neither of which contain the validator's index,
 	// index 0. This test should choose the most bits attestation, att1.
@@ -386,7 +389,7 @@ func TestSubmitAggregateAndProof_SelectsMostBitsWhenOwnAttestationNotPresent(t *
 	pubKey := v.PublicKey
 	req := &ethpb.AggregateSelectionRequest{CommitteeIndex: 1, SlotSignature: sig.Marshal(), PublicKey: pubKey}
 
-	err = aggregatorServer.AttPool.SaveAggregatedAttestations([]*ethpb.Attestation{
+	err = aggregatorServer.AttPool.SaveAggregatedAttestations([]ethpb.Att{
 		att0,
 		att1,
 	})
@@ -398,7 +401,11 @@ func TestSubmitAggregateAndProof_SelectsMostBitsWhenOwnAttestationNotPresent(t *
 }
 
 func TestSubmitSignedAggregateSelectionProof_ZeroHashesSignatures(t *testing.T) {
-	aggregatorServer := &Server{}
+	aggregatorServer := &Server{
+		CoreService: &core.Service{
+			GenesisTimeFetcher: &mock.ChainService{Genesis: time.Now()},
+		},
+	}
 	req := &ethpb.SignedAggregateSubmitRequest{
 		SignedAggregateAndProof: &ethpb.SignedAggregateAttestationAndProof{
 			Signature: make([]byte, fieldparams.BLSSignatureLength),
@@ -409,8 +416,8 @@ func TestSubmitSignedAggregateSelectionProof_ZeroHashesSignatures(t *testing.T) 
 			},
 		},
 	}
-	_, err := aggregatorServer.SubmitSignedAggregateSelectionProof(context.Background(), req)
-	require.ErrorContains(t, "Signed signatures can't be zero hashes", err)
+	_, err := aggregatorServer.SubmitSignedAggregateSelectionProof(t.Context(), req)
+	require.ErrorContains(t, "signed signatures can't be zero hashes", err)
 
 	req = &ethpb.SignedAggregateSubmitRequest{
 		SignedAggregateAndProof: &ethpb.SignedAggregateAttestationAndProof{
@@ -423,13 +430,17 @@ func TestSubmitSignedAggregateSelectionProof_ZeroHashesSignatures(t *testing.T) 
 			},
 		},
 	}
-	_, err = aggregatorServer.SubmitSignedAggregateSelectionProof(context.Background(), req)
-	require.ErrorContains(t, "Signed signatures can't be zero hashes", err)
+	_, err = aggregatorServer.SubmitSignedAggregateSelectionProof(t.Context(), req)
+	require.ErrorContains(t, "signed signatures can't be zero hashes", err)
 }
 
 func TestSubmitSignedAggregateSelectionProof_InvalidSlot(t *testing.T) {
 	c := &mock.ChainService{Genesis: time.Now()}
-	aggregatorServer := &Server{TimeFetcher: c}
+	aggregatorServer := &Server{
+		CoreService: &core.Service{
+			GenesisTimeFetcher: c,
+		},
+	}
 	req := &ethpb.SignedAggregateSubmitRequest{
 		SignedAggregateAndProof: &ethpb.SignedAggregateAttestationAndProof{
 			Signature: []byte{'a'},
@@ -441,6 +452,173 @@ func TestSubmitSignedAggregateSelectionProof_InvalidSlot(t *testing.T) {
 			},
 		},
 	}
-	_, err := aggregatorServer.SubmitSignedAggregateSelectionProof(context.Background(), req)
-	require.ErrorContains(t, "Attestation slot is no longer valid from current time", err)
+	_, err := aggregatorServer.SubmitSignedAggregateSelectionProof(t.Context(), req)
+	require.ErrorContains(t, "attestation slot is no longer valid from current time", err)
+}
+
+func TestSubmitSignedAggregateSelectionProofElectra_ZeroHashesSignatures(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	config := params.BeaconConfig()
+	config.ElectraForkEpoch = 0
+	params.OverrideBeaconConfig(config)
+
+	aggregatorServer := &Server{
+		CoreService: &core.Service{
+			GenesisTimeFetcher: &mock.ChainService{Genesis: time.Now()},
+		},
+	}
+	req := &ethpb.SignedAggregateSubmitElectraRequest{
+		SignedAggregateAndProof: &ethpb.SignedAggregateAttestationAndProofElectra{
+			Signature: make([]byte, fieldparams.BLSSignatureLength),
+			Message: &ethpb.AggregateAttestationAndProofElectra{
+				Aggregate: &ethpb.AttestationElectra{
+					Data: &ethpb.AttestationData{},
+				},
+			},
+		},
+	}
+	_, err := aggregatorServer.SubmitSignedAggregateSelectionProofElectra(t.Context(), req)
+	require.ErrorContains(t, "signed signatures can't be zero hashes", err)
+
+	req = &ethpb.SignedAggregateSubmitElectraRequest{
+		SignedAggregateAndProof: &ethpb.SignedAggregateAttestationAndProofElectra{
+			Signature: []byte{'a'},
+			Message: &ethpb.AggregateAttestationAndProofElectra{
+				Aggregate: &ethpb.AttestationElectra{
+					Data: &ethpb.AttestationData{},
+				},
+				SelectionProof: make([]byte, fieldparams.BLSSignatureLength),
+			},
+		},
+	}
+	_, err = aggregatorServer.SubmitSignedAggregateSelectionProofElectra(t.Context(), req)
+	require.ErrorContains(t, "signed signatures can't be zero hashes", err)
+}
+
+func TestSubmitSignedAggregateSelectionProofElectra_InvalidSlot(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	config := params.BeaconConfig()
+	config.ElectraForkEpoch = 0
+	params.OverrideBeaconConfig(config)
+
+	c := &mock.ChainService{Genesis: time.Now()}
+	aggregatorServer := &Server{
+		CoreService: &core.Service{
+			GenesisTimeFetcher: c,
+		},
+	}
+	req := &ethpb.SignedAggregateSubmitElectraRequest{
+		SignedAggregateAndProof: &ethpb.SignedAggregateAttestationAndProofElectra{
+			Signature: []byte{'a'},
+			Message: &ethpb.AggregateAttestationAndProofElectra{
+				SelectionProof: []byte{'a'},
+				Aggregate: &ethpb.AttestationElectra{
+					Data: &ethpb.AttestationData{Slot: 1000},
+				},
+			},
+		},
+	}
+	_, err := aggregatorServer.SubmitSignedAggregateSelectionProofElectra(t.Context(), req)
+	require.ErrorContains(t, "attestation slot is no longer valid from current time", err)
+}
+
+func Test_bestAggregate(t *testing.T) {
+	type testCase struct {
+		name string
+		atts []*ethpb.Attestation
+		best *ethpb.Attestation
+	}
+
+	var testCases []testCase
+
+	tc := testCase{
+		name: "single attestation",
+		atts: []*ethpb.Attestation{{}},
+	}
+	tc.best = tc.atts[0]
+	testCases = append(testCases, tc)
+
+	tc = testCase{
+		name: "choose attestation with most aggregation bits",
+		atts: []*ethpb.Attestation{
+			{
+				AggregationBits: bitfield.Bitlist{0b10001},
+				Data:            &ethpb.AttestationData{CommitteeIndex: 0},
+			},
+			{
+				AggregationBits: bitfield.Bitlist{0b11111},
+				Data:            &ethpb.AttestationData{CommitteeIndex: 0},
+			},
+			{
+				AggregationBits: bitfield.Bitlist{0b10101},
+				Data:            &ethpb.AttestationData{CommitteeIndex: 0},
+			},
+		},
+	}
+	tc.best = tc.atts[1]
+	testCases = append(testCases, tc)
+
+	tc = testCase{
+		name: "do not choose attestation with other committee index",
+		atts: []*ethpb.Attestation{
+			{
+				AggregationBits: bitfield.Bitlist{0b10001},
+				Data:            &ethpb.AttestationData{CommitteeIndex: 0},
+			},
+			{
+				AggregationBits: bitfield.Bitlist{0b11111},
+				Data:            &ethpb.AttestationData{CommitteeIndex: 1},
+			},
+			{
+				AggregationBits: bitfield.Bitlist{0b10101},
+				Data:            &ethpb.AttestationData{CommitteeIndex: 0},
+			},
+		},
+	}
+	tc.best = tc.atts[2]
+	testCases = append(testCases, tc)
+
+	tc = testCase{
+		name: "do not choose attestation with other index in committee",
+		atts: []*ethpb.Attestation{
+			{
+				AggregationBits: bitfield.Bitlist{0b10001},
+				Data:            &ethpb.AttestationData{CommitteeIndex: 0},
+			},
+			{
+				AggregationBits: bitfield.Bitlist{0b11110},
+				Data:            &ethpb.AttestationData{CommitteeIndex: 0},
+			},
+			{
+				AggregationBits: bitfield.Bitlist{0b10101},
+				Data:            &ethpb.AttestationData{CommitteeIndex: 0},
+			},
+		},
+	}
+	tc.best = tc.atts[2]
+	testCases = append(testCases, tc)
+
+	tc = testCase{
+		name: "no attestation with correct index in committee - choose max att bits",
+		atts: []*ethpb.Attestation{
+			{
+				AggregationBits: bitfield.Bitlist{0b11000},
+				Data:            &ethpb.AttestationData{CommitteeIndex: 0},
+			},
+			{
+				AggregationBits: bitfield.Bitlist{0b11110},
+				Data:            &ethpb.AttestationData{CommitteeIndex: 0},
+			},
+			{
+				AggregationBits: bitfield.Bitlist{0b10110},
+				Data:            &ethpb.AttestationData{CommitteeIndex: 0},
+			},
+		},
+	}
+	tc.best = tc.atts[1]
+	testCases = append(testCases, tc)
+
+	for _, tc := range testCases {
+		assert.Equal(t, tc.best, bestAggregate(tc.atts, 0, 0), tc.name)
+	}
 }

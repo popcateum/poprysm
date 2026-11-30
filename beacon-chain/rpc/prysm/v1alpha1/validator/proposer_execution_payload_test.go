@@ -1,3 +1,5 @@
+//go:build minimal
+
 package validator
 
 import (
@@ -5,21 +7,22 @@ import (
 	"errors"
 	"testing"
 
+	chainMock "github.com/OffchainLabs/prysm/v7/beacon-chain/blockchain/testing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/cache"
+	coregloas "github.com/OffchainLabs/prysm/v7/beacon-chain/core/gloas"
+	dbTest "github.com/OffchainLabs/prysm/v7/beacon-chain/db/testing"
+	powtesting "github.com/OffchainLabs/prysm/v7/beacon-chain/execution/testing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/blocks"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	pb "github.com/OffchainLabs/prysm/v7/proto/engine/v1"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
 	"github.com/ethereum/go-ethereum/common"
 	gethtypes "github.com/ethereum/go-ethereum/core/types"
-	chainMock "github.com/prysmaticlabs/prysm/v3/beacon-chain/blockchain/testing"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/cache"
-	dbTest "github.com/prysmaticlabs/prysm/v3/beacon-chain/db/testing"
-	powtesting "github.com/prysmaticlabs/prysm/v3/beacon-chain/execution/testing"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/state"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/blocks"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	pb "github.com/prysmaticlabs/prysm/v3/proto/engine/v1"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
 	logTest "github.com/sirupsen/logrus/hooks/test"
 )
 
@@ -42,7 +45,7 @@ func TestServer_getExecutionPayload(t *testing.T) {
 	b1pb := util.NewBeaconBlock()
 	b1r, err := b1pb.Block.HashTreeRoot()
 	require.NoError(t, err)
-	util.SaveBlock(t, context.Background(), beaconDB, b1pb)
+	util.SaveBlock(t, t.Context(), beaconDB, b1pb)
 	require.NoError(t, nonTransitionSt.SetFinalizedCheckpoint(&ethpb.Checkpoint{
 		Root: b1r[:],
 	}))
@@ -54,12 +57,22 @@ func TestServer_getExecutionPayload(t *testing.T) {
 	b2pb := util.NewBeaconBlockBellatrix()
 	b2r, err := b2pb.Block.HashTreeRoot()
 	require.NoError(t, err)
-	util.SaveBlock(t, context.Background(), beaconDB, b2pb)
+	util.SaveBlock(t, t.Context(), beaconDB, b2pb)
 	require.NoError(t, transitionSt.SetFinalizedCheckpoint(&ethpb.Checkpoint{
 		Root: b2r[:],
 	}))
 
-	require.NoError(t, beaconDB.SaveFeeRecipientsByValidatorIDs(context.Background(), []types.ValidatorIndex{0}, []common.Address{{}}))
+	capellaTransitionState, _ := util.DeterministicGenesisStateCapella(t, 1)
+	wrappedHeaderCapella, err := blocks.WrappedExecutionPayloadHeaderCapella(&pb.ExecutionPayloadHeaderCapella{BlockNumber: 1})
+	require.NoError(t, err)
+	require.NoError(t, capellaTransitionState.SetLatestExecutionPayloadHeader(wrappedHeaderCapella))
+	b2pbCapella := util.NewBeaconBlockCapella()
+	b2rCapella, err := b2pbCapella.Block.HashTreeRoot()
+	require.NoError(t, err)
+	util.SaveBlock(t, t.Context(), beaconDB, b2pbCapella)
+	require.NoError(t, capellaTransitionState.SetFinalizedCheckpoint(&ethpb.Checkpoint{
+		Root: b2rCapella[:],
+	}))
 
 	tests := []struct {
 		name              string
@@ -68,13 +81,16 @@ func TestServer_getExecutionPayload(t *testing.T) {
 		forkchoiceErr     error
 		payloadID         *pb.PayloadIDBytes
 		terminalBlockHash common.Hash
-		activationEpoch   types.Epoch
-		validatorIndx     types.ValidatorIndex
+		activationEpoch   primitives.Epoch
+		validatorIndx     primitives.ValidatorIndex
+		override          bool
+		wantedOverride    bool
 	}{
 		{
-			name:      "transition completed, nil payload id",
-			st:        transitionSt,
-			errString: "nil payload with block hash",
+			name:          "transition completed, nil payload id",
+			st:            transitionSt,
+			validatorIndx: 2,
+			errString:     "nil payload with block hash",
 		},
 		{
 			name:      "transition completed, happy case (has fee recipient in Db)",
@@ -88,8 +104,15 @@ func TestServer_getExecutionPayload(t *testing.T) {
 			validatorIndx: 1,
 		},
 		{
+			name:          "transition completed, capella, happy case (doesn't have fee recipient in Db)",
+			st:            capellaTransitionState,
+			payloadID:     &pb.PayloadIDBytes{0x1},
+			validatorIndx: 1,
+		},
+		{
 			name:          "transition completed, happy case, (payload ID cached)",
 			st:            transitionSt,
+			payloadID:     &pb.PayloadIDBytes{0x1},
 			validatorIndx: 100,
 		},
 		{
@@ -109,6 +132,14 @@ func TestServer_getExecutionPayload(t *testing.T) {
 			terminalBlockHash: [32]byte{0x1},
 			activationEpoch:   1,
 		},
+		{
+			name:           "local client override",
+			st:             transitionSt,
+			validatorIndx:  100,
+			override:       true,
+			payloadID:      &pb.PayloadIDBytes{0x1},
+			wantedOverride: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -117,21 +148,200 @@ func TestServer_getExecutionPayload(t *testing.T) {
 			cfg.TerminalBlockHashActivationEpoch = tt.activationEpoch
 			params.OverrideBeaconConfig(cfg)
 
+			ed, err := blocks.NewWrappedExecutionData(&pb.ExecutionPayload{})
+			require.NoError(t, err)
 			vs := &Server{
-				ExecutionEngineCaller:  &powtesting.EngineClient{PayloadIDBytes: tt.payloadID, ErrForkchoiceUpdated: tt.forkchoiceErr},
-				HeadFetcher:            &chainMock.ChainService{State: tt.st},
-				BeaconDB:               beaconDB,
-				ProposerSlotIndexCache: cache.NewProposerPayloadIDsCache(),
+				ExecutionEngineCaller:    &powtesting.EngineClient{PayloadIDBytes: tt.payloadID, ErrForkchoiceUpdated: tt.forkchoiceErr, GetPayloadResponse: &blocks.GetPayloadResponse{ExecutionData: ed, OverrideBuilder: tt.override}},
+				HeadFetcher:              &chainMock.ChainService{State: tt.st},
+				FinalizationFetcher:      &chainMock.ChainService{},
+				BeaconDB:                 beaconDB,
+				PayloadIDCache:           cache.NewPayloadIDCache(),
+				ProposerPreferencesCache: cache.NewProposerPreferencesCache(),
 			}
-			vs.ProposerSlotIndexCache.SetProposerAndPayloadIDs(tt.st.Slot(), 100, [8]byte{100}, [32]byte{'a'})
-			_, err := vs.getExecutionPayload(context.Background(), tt.st.Slot(), tt.validatorIndx, [32]byte{'a'})
+			if tt.payloadID != nil {
+				vs.PayloadIDCache.Set(tt.st.Slot(), [32]byte{'a'}, true, [8]byte(*tt.payloadID))
+			}
+			blk := util.NewBeaconBlockBellatrix()
+			blk.Block.Slot = tt.st.Slot()
+			blk.Block.ProposerIndex = tt.validatorIndx
+			blk.Block.ParentRoot = bytesutil.PadTo([]byte{'a'}, 32)
+			b, err := blocks.NewSignedBeaconBlock(blk)
+			require.NoError(t, err)
+			res, err := vs.getLocalPayload(t.Context(), b.Block(), tt.st, true)
 			if tt.errString != "" {
 				require.ErrorContains(t, tt.errString, err)
 			} else {
+				require.Equal(t, tt.wantedOverride, res.OverrideBuilder)
 				require.NoError(t, err)
 			}
 		})
 	}
+}
+
+func TestServer_getLocalPayloadFromEngine_DepRootErrorUsesDefault(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+
+	// Bellatrix transition-completed state at genesis: epoch < 2, so with a nil
+	// BeaconDB ProposerDependentRootOrGenesis errors and we exercise the
+	// dep-root-error fallback path.
+	st, _ := util.DeterministicGenesisStateBellatrix(t, 1)
+	header, err := blocks.WrappedExecutionPayloadHeader(&pb.ExecutionPayloadHeader{BlockNumber: 1})
+	require.NoError(t, err)
+	require.NoError(t, st.SetLatestExecutionPayloadHeader(header))
+
+	const proposerIdx = primitives.ValidatorIndex(1)
+	feeRecipient := common.HexToAddress("0x0123456789012345678901234567890123456789")
+	prefCache := cache.NewProposerPreferencesCache()
+	prefCache.SetDefault(cache.ProposerPreference{ValidatorIndex: proposerIdx, FeeRecipient: primitives.ExecutionAddress(feeRecipient)})
+
+	ed, err := blocks.NewWrappedExecutionData(&pb.ExecutionPayload{})
+	require.NoError(t, err)
+	engine := &powtesting.EngineClient{
+		PayloadIDBytes:     &pb.PayloadIDBytes{0x1},
+		GetPayloadResponse: &blocks.GetPayloadResponse{ExecutionData: ed},
+	}
+	vs := &Server{
+		ExecutionEngineCaller:    engine,
+		FinalizationFetcher:      &chainMock.ChainService{},
+		BeaconDB:                 nil,
+		PayloadIDCache:           cache.NewPayloadIDCache(),
+		ProposerPreferencesCache: prefCache,
+	}
+
+	_, err = vs.getLocalPayloadFromEngine(t.Context(), st, [32]byte{'a'}, st.Slot(), proposerIdx, false)
+	require.NoError(t, err)
+	require.NotNil(t, engine.FetchedAttributes)
+	require.DeepEqual(t, feeRecipient.Bytes(), engine.FetchedAttributes.SuggestedFeeRecipient())
+}
+
+func TestServer_getParentBlockHash_Gloas_Full(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	cfg := params.BeaconConfig().Copy()
+	cfg.GloasForkEpoch = 0
+	params.OverrideBeaconConfig(cfg)
+
+	blockHash := bytesutil.ToBytes32([]byte("block-hash"))
+	parentBlockHash := bytesutil.ToBytes32([]byte("parent-block-hash"))
+	headRoot := bytesutil.ToBytes32([]byte("head-root"))
+	st, err := util.NewBeaconStateGloas(func(state *ethpb.BeaconStateGloas) error {
+		state.LatestExecutionPayloadBid.BlockHash = blockHash[:]
+		state.LatestExecutionPayloadBid.ParentBlockHash = parentBlockHash[:]
+		return nil
+	})
+	require.NoError(t, err)
+
+	chain := &chainMock.ChainService{ForkchoiceRoots: map[[32]byte]bool{headRoot: true}}
+	vs := &Server{
+		ForkchoiceFetcher: chain,
+		HeadFetcher:       chain,
+	}
+	got, err := vs.getParentBlockHash(context.Background(), st, 0, headRoot, true)
+	require.NoError(t, err)
+	require.DeepEqual(t, blockHash[:], got)
+}
+
+func TestServer_getParentBlockHash_Gloas_Empty(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	cfg := params.BeaconConfig().Copy()
+	cfg.GloasForkEpoch = 0
+	params.OverrideBeaconConfig(cfg)
+
+	blockHash := bytesutil.ToBytes32([]byte("block-hash"))
+	parentBlockHash := bytesutil.ToBytes32([]byte("parent-block-hash"))
+	headRoot := bytesutil.ToBytes32([]byte("head-root"))
+	st, err := util.NewBeaconStateGloas(func(state *ethpb.BeaconStateGloas) error {
+		state.LatestExecutionPayloadBid.BlockHash = blockHash[:]
+		state.LatestExecutionPayloadBid.ParentBlockHash = parentBlockHash[:]
+		return nil
+	})
+	require.NoError(t, err)
+
+	chain := &chainMock.ChainService{}
+	vs := &Server{
+		ForkchoiceFetcher: chain,
+		HeadFetcher:       chain,
+	}
+	got, err := vs.getParentBlockHash(context.Background(), st, 0, headRoot, false)
+	require.NoError(t, err)
+	require.DeepEqual(t, parentBlockHash[:], got)
+}
+
+func upgradedGloasState(t *testing.T, fuluBlockHash [32]byte) state.BeaconState {
+	t.Helper()
+	fuluState, _ := util.DeterministicGenesisStateFulu(t, 64)
+	header, err := fuluState.LatestExecutionPayloadHeader()
+	require.NoError(t, err)
+	headerProto, ok := header.Proto().(*pb.ExecutionPayloadHeaderDeneb)
+	require.Equal(t, true, ok)
+	headerProto.BlockHash = fuluBlockHash[:]
+	wrapped, err := blocks.WrappedExecutionPayloadHeaderDeneb(headerProto)
+	require.NoError(t, err)
+	require.NoError(t, fuluState.SetLatestExecutionPayloadHeader(wrapped))
+	st, err := coregloas.UpgradeToGloas(t.Context(), fuluState)
+	require.NoError(t, err)
+	return st
+}
+
+func TestServer_getParentBlockHash_GloasForkBoundary(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	cfg := params.BeaconConfig().Copy()
+	cfg.GloasForkEpoch = 1
+	params.OverrideBeaconConfig(cfg)
+
+	fuluBlockHash := bytesutil.ToBytes32([]byte("fulu-block-hash"))
+	st := upgradedGloasState(t, fuluBlockHash)
+	slot := params.BeaconConfig().SlotsPerEpoch
+	vs := &Server{ForkchoiceFetcher: &chainMock.ChainService{BlockSlot: slot - 1}}
+	for _, parentFull := range []bool{true, false} {
+		got, err := vs.getParentBlockHash(t.Context(), st, slot, [32]byte{'a'}, parentFull)
+		require.NoError(t, err)
+		require.DeepEqual(t, fuluBlockHash[:], got)
+	}
+}
+
+func TestServer_getLocalPayloadFromEngine_GloasForkBoundaryCacheMiss(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	cfg := params.BeaconConfig().Copy()
+	cfg.GloasForkEpoch = 1
+	params.OverrideBeaconConfig(cfg)
+
+	fuluBlockHash := bytesutil.ToBytes32([]byte("fulu-block-hash"))
+	st := upgradedGloasState(t, fuluBlockHash)
+	slot := params.BeaconConfig().SlotsPerEpoch
+
+	ed, err := blocks.NewWrappedExecutionData(emptyPayloadDeneb())
+	require.NoError(t, err)
+	engine := &powtesting.EngineClient{
+		PayloadIDBytes:       &pb.PayloadIDBytes{0x1},
+		ErrForkchoiceUpdated: errors.New("forkchoice updated on the wrong head"),
+		OverrideValidHash:    fuluBlockHash,
+		GetPayloadResponse:   &blocks.GetPayloadResponse{ExecutionData: ed},
+	}
+	vs := &Server{
+		ExecutionEngineCaller:    engine,
+		ForkchoiceFetcher:        &chainMock.ChainService{BlockSlot: slot - 1},
+		FinalizationFetcher:      &chainMock.ChainService{},
+		PayloadIDCache:           cache.NewPayloadIDCache(),
+		ProposerPreferencesCache: cache.NewProposerPreferencesCache(),
+	}
+
+	_, err = vs.getLocalPayloadFromEngine(t.Context(), st, [32]byte{'a'}, slot, 0, true)
+	require.NoError(t, err)
+	require.NotNil(t, engine.FetchedAttributes)
+}
+
+func TestServer_applyParentExecutionPayloadToHead_PreGloas(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	cfg := params.BeaconConfig().Copy()
+	cfg.GloasForkEpoch = 1
+	params.OverrideBeaconConfig(cfg)
+
+	st, err := util.NewBeaconStateGloas()
+	require.NoError(t, err)
+
+	chain := &chainMock.ChainService{BlockSlot: 0}
+	vs := &Server{ForkchoiceFetcher: chain}
+	require.NoError(t, vs.applyParentExecutionPayloadToHead(context.Background(), st, [32]byte{}))
 }
 
 func TestServer_getExecutionPayloadContextTimeout(t *testing.T) {
@@ -140,27 +350,34 @@ func TestServer_getExecutionPayloadContextTimeout(t *testing.T) {
 	b1pb := util.NewBeaconBlock()
 	b1r, err := b1pb.Block.HashTreeRoot()
 	require.NoError(t, err)
-	util.SaveBlock(t, context.Background(), beaconDB, b1pb)
+	util.SaveBlock(t, t.Context(), beaconDB, b1pb)
 	require.NoError(t, nonTransitionSt.SetFinalizedCheckpoint(&ethpb.Checkpoint{
 		Root: b1r[:],
 	}))
-
-	require.NoError(t, beaconDB.SaveFeeRecipientsByValidatorIDs(context.Background(), []types.ValidatorIndex{0}, []common.Address{{}}))
 
 	cfg := params.BeaconConfig().Copy()
 	cfg.TerminalBlockHash = common.Hash{'a'}
 	cfg.TerminalBlockHashActivationEpoch = 1
 	params.OverrideBeaconConfig(cfg)
 
+	ed, err := blocks.NewWrappedExecutionData(&pb.ExecutionPayload{})
+	require.NoError(t, err)
 	vs := &Server{
-		ExecutionEngineCaller:  &powtesting.EngineClient{PayloadIDBytes: &pb.PayloadIDBytes{}, ErrGetPayload: context.DeadlineExceeded},
-		HeadFetcher:            &chainMock.ChainService{State: nonTransitionSt},
-		BeaconDB:               beaconDB,
-		ProposerSlotIndexCache: cache.NewProposerPayloadIDsCache(),
+		ExecutionEngineCaller:    &powtesting.EngineClient{PayloadIDBytes: &pb.PayloadIDBytes{}, ErrGetPayload: context.DeadlineExceeded, GetPayloadResponse: &blocks.GetPayloadResponse{ExecutionData: ed}},
+		HeadFetcher:              &chainMock.ChainService{State: nonTransitionSt},
+		BeaconDB:                 beaconDB,
+		PayloadIDCache:           cache.NewPayloadIDCache(),
+		ProposerPreferencesCache: cache.NewProposerPreferencesCache(),
 	}
-	vs.ProposerSlotIndexCache.SetProposerAndPayloadIDs(nonTransitionSt.Slot(), 100, [8]byte{100}, [32]byte{'a'})
+	vs.PayloadIDCache.Set(nonTransitionSt.Slot(), [32]byte{'a'}, true, [8]byte{100})
 
-	_, err = vs.getExecutionPayload(context.Background(), nonTransitionSt.Slot(), 100, [32]byte{'a'})
+	blk := util.NewBeaconBlockBellatrix()
+	blk.Block.Slot = nonTransitionSt.Slot()
+	blk.Block.ProposerIndex = 100
+	blk.Block.ParentRoot = bytesutil.PadTo([]byte{'a'}, 32)
+	b, err := blocks.NewSignedBeaconBlock(blk)
+	require.NoError(t, err)
+	_, err = vs.getLocalPayload(t.Context(), b.Block(), nonTransitionSt, true)
 	require.NoError(t, err)
 }
 
@@ -171,7 +388,7 @@ func TestServer_getExecutionPayload_UnexpectedFeeRecipient(t *testing.T) {
 	b1pb := util.NewBeaconBlock()
 	b1r, err := b1pb.Block.HashTreeRoot()
 	require.NoError(t, err)
-	util.SaveBlock(t, context.Background(), beaconDB, b1pb)
+	util.SaveBlock(t, t.Context(), beaconDB, b1pb)
 	require.NoError(t, nonTransitionSt.SetFinalizedCheckpoint(&ethpb.Checkpoint{
 		Root: b1r[:],
 	}))
@@ -183,31 +400,40 @@ func TestServer_getExecutionPayload_UnexpectedFeeRecipient(t *testing.T) {
 	b2pb := util.NewBeaconBlockBellatrix()
 	b2r, err := b2pb.Block.HashTreeRoot()
 	require.NoError(t, err)
-	util.SaveBlock(t, context.Background(), beaconDB, b2pb)
+	util.SaveBlock(t, t.Context(), beaconDB, b2pb)
 	require.NoError(t, transitionSt.SetFinalizedCheckpoint(&ethpb.Checkpoint{
 		Root: b2r[:],
 	}))
 
-	feeRecipient := common.BytesToAddress([]byte("a"))
-	require.NoError(t, beaconDB.SaveFeeRecipientsByValidatorIDs(context.Background(), []types.ValidatorIndex{0}, []common.Address{
-		feeRecipient,
-	}))
-
+	// With proposer-preferences cache empty (no SignedProposerPreferences),
+	// the BN expects DefaultFeeRecipient. Engine returns matching → no warning.
+	feeRecipient := common.BytesToAddress(params.BeaconConfig().DefaultFeeRecipient.Bytes())
 	payloadID := &pb.PayloadIDBytes{0x1}
 	payload := emptyPayload()
 	payload.FeeRecipient = feeRecipient[:]
+	ed, err := blocks.NewWrappedExecutionData(payload)
+	require.NoError(t, err)
 	vs := &Server{
 		ExecutionEngineCaller: &powtesting.EngineClient{
-			PayloadIDBytes:   payloadID,
-			ExecutionPayload: payload,
+			PayloadIDBytes:     payloadID,
+			GetPayloadResponse: &blocks.GetPayloadResponse{ExecutionData: ed},
 		},
-		HeadFetcher:            &chainMock.ChainService{State: transitionSt},
-		BeaconDB:               beaconDB,
-		ProposerSlotIndexCache: cache.NewProposerPayloadIDsCache(),
+		HeadFetcher:              &chainMock.ChainService{State: transitionSt},
+		FinalizationFetcher:      &chainMock.ChainService{},
+		BeaconDB:                 beaconDB,
+		PayloadIDCache:           cache.NewPayloadIDCache(),
+		ProposerPreferencesCache: cache.NewProposerPreferencesCache(),
 	}
-	gotPayload, err := vs.getExecutionPayload(context.Background(), transitionSt.Slot(), 0, [32]byte{})
+
+	blk := util.NewBeaconBlockBellatrix()
+	blk.Block.Slot = transitionSt.Slot()
+	blk.Block.ParentRoot = bytesutil.PadTo([]byte{}, 32)
+	b, err := blocks.NewSignedBeaconBlock(blk)
 	require.NoError(t, err)
-	require.NotNil(t, gotPayload)
+	res, err := vs.getLocalPayload(t.Context(), b.Block(), transitionSt, false)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.Equal(t, common.Address(res.ExecutionData.FeeRecipient()), feeRecipient)
 
 	// We should NOT be getting the warning.
 	require.LogsDoNotContain(t, hook, "Fee recipient address from execution client is not what was expected")
@@ -215,11 +441,11 @@ func TestServer_getExecutionPayload_UnexpectedFeeRecipient(t *testing.T) {
 
 	evilRecipientAddress := common.BytesToAddress([]byte("evil"))
 	payload.FeeRecipient = evilRecipientAddress[:]
-	vs.ProposerSlotIndexCache = cache.NewProposerPayloadIDsCache()
+	vs.PayloadIDCache = cache.NewPayloadIDCache()
 
-	gotPayload, err = vs.getExecutionPayload(context.Background(), transitionSt.Slot(), 0, [32]byte{})
+	res, err = vs.getLocalPayload(t.Context(), b.Block(), transitionSt, false)
 	require.NoError(t, err)
-	require.NotNil(t, gotPayload)
+	require.NotNil(t, res)
 
 	// Users should be warned.
 	require.LogsContain(t, hook, "Fee recipient address from execution client is not what was expected")
@@ -311,7 +537,7 @@ func TestServer_getTerminalBlockHashIfExists(t *testing.T) {
 					BlockByHashMap: m,
 				},
 			}
-			b, e, err := vs.getTerminalBlockHashIfExists(context.Background(), 1)
+			b, e, err := vs.getTerminalBlockHashIfExists(t.Context(), 1)
 			if tt.errString != "" {
 				require.ErrorContains(t, tt.errString, err)
 				require.DeepEqual(t, tt.wantExists, e)

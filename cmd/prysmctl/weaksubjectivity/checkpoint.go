@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/prysmaticlabs/prysm/v3/api/client/beacon"
+	"github.com/OffchainLabs/prysm/v7/api/client"
+	"github.com/OffchainLabs/prysm/v7/api/client/beacon"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/sync/checkpoint"
 	"github.com/urfave/cli/v2"
 )
 
@@ -18,7 +20,12 @@ var checkpointCmd = &cli.Command{
 	Name:    "checkpoint",
 	Aliases: []string{"cpt"},
 	Usage:   "Compute the latest weak subjectivity checkpoint (block_root:epoch) using trusted server data.",
-	Action:  cliActionCheckpoint,
+	Action: func(cliCtx *cli.Context) error {
+		if err := cliActionCheckpoint(cliCtx); err != nil {
+			log.WithError(err).Fatal("Could not perform checkpoint-sync")
+		}
+		return nil
+	},
 	Flags: []cli.Flag{
 		&cli.StringFlag{
 			Name:        "beacon-node-host",
@@ -39,13 +46,13 @@ func cliActionCheckpoint(_ *cli.Context) error {
 	ctx := context.Background()
 	f := checkpointFlags
 
-	opts := []beacon.ClientOpt{beacon.WithTimeout(f.Timeout)}
+	opts := []client.ClientOpt{client.WithTimeout(f.Timeout)}
 	client, err := beacon.NewClient(checkpointFlags.BeaconNodeHost, opts...)
 	if err != nil {
 		return err
 	}
 
-	ws, err := beacon.ComputeWeakSubjectivityCheckpoint(ctx, client)
+	ws, err := checkpoint.ComputeWeakSubjectivityCheckpoint(ctx, client)
 	if err != nil {
 		return err
 	}

@@ -1,28 +1,40 @@
+version: "2"
 run:
-  skip-files:
-    - validator/web/site_data.go
-    - .*_test.go
-  skip-dirs:
-    - proto
-    - tools/analyzers
-  timeout: 10m
-  go: '1.18'
-
+  go: 1.23.5
 linters:
-  disable-all: true
+  enable:
+    - errcheck
+    - ineffassign
+    - govet
+  disable:
+    - staticcheck
+    - unused
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    paths:
+      - validator/web/site_data.go
+      - .*_test.go
+      - proto
+      - tools/analyzers
+      - third_party$
+      - builtin$
+      - examples$
+
+formatters:
   enable:
     - gofmt
     - goimports
-    - unused
-    - errcheck
-    - gosimple
-    - gocognit
-
-linters-settings:
-  gocognit:
-    # TODO: We should target for < 50
-    min-complexity: 65
-
-output:
-  print-issued-lines: true
-  sort-results: true
+  exclusions:
+    generated: lax
+    paths:
+      - validator/web/site_data.go
+      - proto
+      - tools/analyzers
+      - third_party$
+      - builtin$
+      - examples$

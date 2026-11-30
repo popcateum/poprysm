@@ -1,20 +1,21 @@
 package wallet_test
 
 import (
-	"context"
+	"flag"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
-	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	"github.com/prysmaticlabs/prysm/v3/validator/accounts/iface"
-	"github.com/prysmaticlabs/prysm/v3/validator/accounts/wallet"
-	remoteweb3signer "github.com/prysmaticlabs/prysm/v3/validator/keymanager/remote-web3signer"
+	"github.com/OffchainLabs/prysm/v7/cmd/validator/flags"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/validator/accounts/wallet"
+	"github.com/OffchainLabs/prysm/v7/validator/keymanager"
 	"github.com/sirupsen/logrus"
+	"github.com/urfave/cli/v2"
 )
 
 func init() {
@@ -55,32 +56,84 @@ func Test_IsValid_RandomFiles(t *testing.T) {
 	require.Equal(t, true, valid)
 }
 
-func TestWallet_InitializeKeymanager_web3Signer_HappyPath(t *testing.T) {
-	w := wallet.NewWalletForWeb3Signer()
-	ctx := context.Background()
-	root, err := hexutil.Decode("0x270d43e74ce340de4bca2b1936beca0f4f5408d9e78aec4850920baf659d5b69")
-	require.NoError(t, err)
-	config := iface.InitKeymanagerConfig{
-		ListenForChanges: false,
-		Web3SignerConfig: &remoteweb3signer.SetupConfig{
-			BaseEndpoint:          "http://localhost:8545",
-			GenesisValidatorsRoot: root,
-			PublicKeysURL:         "http://localhost:8545/public_keys",
+func TestOpenOrCreateNewWallet(t *testing.T) {
+	walletDir := filepath.Join(t.TempDir(), "wallet")
+	newDir := filepath.Join(t.TempDir(), "new")
+	passwordFileDir := filepath.Join(t.TempDir(), "passwordFile")
+	require.NoError(t, os.MkdirAll(passwordFileDir, params.BeaconIoConfig().ReadWriteExecutePermissions))
+	passwordFilePath1 := filepath.Join(passwordFileDir, "password1.txt")
+	passwordFilePath2 := filepath.Join(passwordFileDir, "password2.txt")
+
+	type args struct {
+		cliCtx *cli.Context
+	}
+	tests := []struct {
+		name    string
+		args    args
+		want    *wallet.Wallet
+		wantErr bool
+	}{
+		{
+			name: "New Wallet",
+			args: args{
+				cliCtx: func() *cli.Context {
+					app := cli.App{}
+					set := flag.NewFlagSet("test", 0)
+					require.NoError(t, os.MkdirAll(newDir, 0700))
+					require.NoError(t, os.WriteFile(passwordFilePath1, []byte("newnewnew"), os.ModePerm))
+					set.String(flags.WalletDirFlag.Name, newDir, "") // don't set it
+					set.String(flags.KeymanagerKindFlag.Name, keymanager.Local.String(), "")
+					set.String(flags.WalletPasswordFileFlag.Name, passwordFilePath1, "")
+					assert.NoError(t, set.Set(flags.KeymanagerKindFlag.Name, keymanager.Local.String()))
+					assert.NoError(t, set.Set(flags.WalletPasswordFileFlag.Name, passwordFilePath1))
+					return cli.NewContext(&app, set, nil)
+				}(),
+			},
+			want: wallet.New(&wallet.Config{
+				WalletDir:      newDir,
+				KeymanagerKind: keymanager.Local,
+				WalletPassword: "newnewnew",
+			}),
+		},
+		{
+			name: "Existing Wallet",
+			args: args{
+				cliCtx: func() *cli.Context {
+					app := cli.App{}
+					set := flag.NewFlagSet("test", 0)
+					set.String(flags.WalletDirFlag.Name, walletDir, "")
+					set.String(flags.KeymanagerKindFlag.Name, keymanager.Local.String(), "")
+					set.String(flags.WalletPasswordFileFlag.Name, passwordFilePath2, "")
+					require.NoError(t, os.WriteFile(passwordFilePath2, []byte("existing"), os.ModePerm))
+					w := wallet.New(&wallet.Config{
+						WalletDir:      walletDir,
+						KeymanagerKind: keymanager.Local,
+						WalletPassword: "existing",
+					})
+					require.NoError(t, w.SaveWallet())
+					assert.NoError(t, set.Set(flags.WalletDirFlag.Name, walletDir))
+					assert.NoError(t, set.Set(flags.KeymanagerKindFlag.Name, keymanager.Local.String()))
+					assert.NoError(t, set.Set(flags.WalletPasswordFileFlag.Name, passwordFilePath2))
+					return cli.NewContext(&app, set, nil)
+				}(),
+			},
+			want: wallet.New(&wallet.Config{
+				WalletDir:      walletDir,
+				KeymanagerKind: keymanager.Local,
+				WalletPassword: "existing",
+			}),
 		},
 	}
-	km, err := w.InitializeKeymanager(ctx, config)
-	require.NoError(t, err)
-	assert.NotNil(t, km)
-}
-
-func TestWallet_InitializeKeymanager_web3Signer_nilConfig(t *testing.T) {
-	w := wallet.NewWalletForWeb3Signer()
-	ctx := context.Background()
-	config := iface.InitKeymanagerConfig{
-		ListenForChanges: false,
-		Web3SignerConfig: nil,
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := wallet.OpenOrCreateNewWallet(tt.args.cliCtx)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("OpenOrCreateNewWallet() error = %v, wantErr %v", err, tt.wantErr)
+				return
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("OpenOrCreateNewWallet() got = %v, want %v", got, tt.want)
+			}
+		})
 	}
-	km, err := w.InitializeKeymanager(ctx, config)
-	assert.NotNil(t, err)
-	assert.Equal(t, nil, km)
 }

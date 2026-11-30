@@ -1,14 +1,13 @@
 package debug
 
 import (
-	"context"
 	"testing"
 
+	mockP2p "github.com/OffchainLabs/prysm/v7/beacon-chain/p2p/testing"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
 	"github.com/golang/protobuf/ptypes/empty"
-	mockP2p "github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/testing"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
 )
 
 func TestDebugServer_GetPeer(t *testing.T) {
@@ -18,13 +17,11 @@ func TestDebugServer_GetPeer(t *testing.T) {
 		PeersFetcher: peersProvider,
 		PeerManager:  &mockP2p.MockPeerManager{BHost: mP2P.BHost},
 	}
-	firstPeer := peersProvider.Peers().All()[0]
-
-	res, err := ds.GetPeer(context.Background(), &ethpb.PeerRequest{PeerId: firstPeer.String()})
+	res, err := ds.GetPeer(t.Context(), &ethpb.PeerRequest{PeerId: mockP2p.MockRawPeerId0})
 	require.NoError(t, err)
-	require.Equal(t, firstPeer.String(), res.PeerId, "Unexpected peer ID")
+	require.Equal(t, mockP2p.MockRawPeerId0, res.PeerId, "Unexpected peer ID")
 
-	assert.Equal(t, int(ethpb.PeerDirection_INBOUND), int(res.Direction), "Expected 1st peer to be an inbound connection")
+	assert.Equal(t, int(ethpb.PeerDirection_INBOUND), int(res.Direction), "Expected peer to be an inbound connection")
 	assert.Equal(t, ethpb.ConnectionState_CONNECTED, res.ConnectionState, "Expected peer to be connected")
 }
 
@@ -36,7 +33,7 @@ func TestDebugServer_ListPeers(t *testing.T) {
 		PeerManager:  &mockP2p.MockPeerManager{BHost: mP2P.BHost},
 	}
 
-	res, err := ds.ListPeers(context.Background(), &empty.Empty{})
+	res, err := ds.ListPeers(t.Context(), &empty.Empty{})
 	require.NoError(t, err)
 	assert.Equal(t, 2, len(res.Responses))
 

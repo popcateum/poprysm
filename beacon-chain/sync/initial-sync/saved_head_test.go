@@ -3,24 +3,26 @@ package initialsync
 import (
 	"context"
 	"errors"
-
 	"testing"
 	"time"
 
+	mock "github.com/OffchainLabs/prysm/v7/beacon-chain/blockchain/testing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/das"
+	dbtest "github.com/OffchainLabs/prysm/v7/beacon-chain/db/testing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/p2p/peers"
+	p2ptest "github.com/OffchainLabs/prysm/v7/beacon-chain/p2p/testing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/startup"
+	"github.com/OffchainLabs/prysm/v7/cmd/beacon-chain/flags"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/blocks"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/interfaces"
+	types "github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
+	"github.com/OffchainLabs/prysm/v7/time/slots"
 	"github.com/libp2p/go-libp2p/core/peer"
-	mock "github.com/prysmaticlabs/prysm/v3/beacon-chain/blockchain/testing"
-	dbtest "github.com/prysmaticlabs/prysm/v3/beacon-chain/db/testing"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/forkchoice"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/peers"
-	p2ptest "github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/testing"
-	"github.com/prysmaticlabs/prysm/v3/cmd/beacon-chain/flags"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/blocks"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/interfaces"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/network/forks"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
+	"github.com/paulbellamy/ratecounter"
 )
 
 type savedHeadChain struct {
@@ -29,10 +31,14 @@ type savedHeadChain struct {
 	replayed  int
 }
 
-func (c *savedHeadChain) HeadSlot() types.Slot                     { return 2176 }
-func (c *savedHeadChain) CurrentSlot() types.Slot                  { return 2345 }
-func (c *savedHeadChain) HeadRoot(context.Context) ([]byte, error) { return c.finalized[:], nil }
-func (c *savedHeadChain) ReceiveBlockBatch(_ context.Context, b []interfaces.SignedBeaconBlock, _ [][32]byte) error {
+func (c *savedHeadChain) HeadSlot() types.Slot                           { return 2176 }
+func (c *savedHeadChain) CurrentSlot() types.Slot                        { return 2345 }
+func (c *savedHeadChain) HeadRoot(context.Context) ([]byte, error)       { return c.finalized[:], nil }
+func (c *savedHeadChain) HasBlock(_ context.Context, root [32]byte) bool { return root == c.finalized }
+func (c *savedHeadChain) FinalizedCheckpt() *ethpb.Checkpoint {
+	return &ethpb.Checkpoint{Epoch: 68, Root: c.finalized[:]}
+}
+func (c *savedHeadChain) ReceiveBlockBatch(_ context.Context, b []blocks.ROBlock, _ []interfaces.ROSignedExecutionPayloadEnvelope, _ das.AvailabilityChecker) error {
 	c.replayed += len(b)
 	return errors.New("state transition rejected")
 }
@@ -80,7 +86,11 @@ func TestReplaySavedHeadChecksAncestry(t *testing.T) {
 			}
 			require.NoError(t, store.SaveStateSummary(ctx, &ethpb.StateSummary{Root: tip[:], Slot: 2180}))
 			require.NoError(t, store.SaveHeadBlockRoot(ctx, tip))
-			s := &Service{ctx: ctx, cfg: &Config{DB: store, Chain: chain}}
+			s := &Service{
+				ctx: ctx, counter: ratecounter.NewRateCounter(counterSeconds * time.Second),
+				genesisTime: time.Now().Add(-12 * time.Hour),
+				cfg:         &Config{DB: store, Chain: chain, P2P: p2ptest.NewTestP2P(t)},
+			}
 			err := s.replaySavedHead(ctx)
 			if tc.message == "" {
 				require.NoError(t, err)
@@ -91,14 +101,6 @@ func TestReplaySavedHeadChecksAncestry(t *testing.T) {
 		})
 	}
 }
-
-type headValidation struct {
-	forkchoice.ForkChoicer
-	optimistic, knowsJustified bool
-}
-
-func (f *headValidation) IsOptimistic([32]byte) (bool, error) { return f.optimistic, nil }
-func (f *headValidation) HasNode([32]byte) bool               { return f.knowsJustified }
 
 func TestPeersConfirmHeadRequiresLocalValidation(t *testing.T) {
 	ctx := context.Background()
@@ -119,22 +121,26 @@ func TestPeersConfirmHeadRequiresLocalValidation(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, store.SaveBlock(ctx, blk))
 	g := time.Now().Add(-time.Hour)
-	fc := &headValidation{knowsJustified: true}
-	cp := &ethpb.Checkpoint{Epoch: 1, Root: make([]byte, 32)}
-	chain := &mock.ChainService{State: st, Root: root[:], Genesis: g, FinalizedCheckPoint: cp, CurrentJustifiedCheckPoint: cp, ForkChoiceStore: fc}
+	justified := [32]byte{1}
+	cp := &ethpb.Checkpoint{Epoch: 1, Root: justified[:]}
+	chain := &mock.ChainService{
+		State: st, Root: root[:], Genesis: g,
+		FinalizedCheckPoint: cp, CurrentJustifiedCheckPoint: cp,
+		ForkchoiceRoots: map[[32]byte]bool{justified: true}, OptimisticRoots: map[[32]byte]bool{},
+	}
 	net := p2ptest.NewTestP2P(t)
-	svc := &Service{cfg: &Config{DB: store, Chain: chain, P2P: net}}
-	digest, err := forks.CreateForkDigest(g, chain.ValidatorsRoot[:])
-	require.NoError(t, err)
+	clock := startup.NewClock(g, [32]byte{})
+	svc := &Service{clock: clock, cfg: &Config{DB: store, Chain: chain, P2P: net}}
+	digest := params.ForkDigest(slots.ToEpoch(clock.CurrentSlot()))
 	id := peer.ID("observer")
-	net.Peers().SetConnectionState(id, peers.PeerConnected)
-	net.Peers().SetChainState(id, &ethpb.Status{ForkDigest: digest[:], HeadSlot: 95, HeadRoot: root[:], FinalizedEpoch: cp.Epoch, FinalizedRoot: cp.Root})
+	net.Peers().SetConnectionState(id, peers.Connected)
+	net.Peers().SetChainState(id, &ethpb.StatusV2{ForkDigest: digest[:], HeadSlot: 95, HeadRoot: root[:], FinalizedEpoch: cp.Epoch, FinalizedRoot: cp.Root})
 	require.Equal(t, true, svc.peersConfirmHead(ctx))
-	fc.optimistic = true
+	chain.OptimisticRoots[root] = true
 	require.Equal(t, false, svc.peersConfirmHead(ctx))
-	fc.optimistic, fc.knowsJustified = false, false
+	chain.OptimisticRoots[root], chain.ForkchoiceRoots[justified] = false, false
 	require.Equal(t, false, svc.peersConfirmHead(ctx))
-	fc.knowsJustified = true
-	require.NoError(t, st.SetGenesisTime(42))
+	chain.ForkchoiceRoots[justified] = true
+	require.NoError(t, st.SetGenesisTime(time.Unix(42, 0)))
 	require.Equal(t, false, svc.peersConfirmHead(ctx))
 }

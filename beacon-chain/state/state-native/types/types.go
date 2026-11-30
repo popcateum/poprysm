@@ -1,7 +1,26 @@
 package types
 
 import (
+	"fmt"
+
+	consensus_types "github.com/OffchainLabs/prysm/v7/consensus-types"
 	"github.com/pkg/errors"
+)
+
+// DataType signifies the data type of the field.
+type DataType int
+
+// List of current data types the state supports.
+const (
+	// BasicArray represents a simple array type for a field.
+	BasicArray DataType = iota
+	// CompositeArray represents a variable length array with
+	// a non primitive type.
+	CompositeArray
+	// CompressedArray represents a variable length array which
+	// can pack multiple elements into a leaf of the underlying
+	// trie.
+	CompressedArray
 )
 
 // FieldIndex represents the relevant field position in the
@@ -9,7 +28,7 @@ import (
 type FieldIndex int
 
 // String returns the name of the field index.
-func (f FieldIndex) String(_ int) string {
+func (f FieldIndex) String() string {
 	switch f {
 	case GenesisTime:
 		return "genesisTime"
@@ -66,15 +85,57 @@ func (f FieldIndex) String(_ int) string {
 	case LatestExecutionPayloadHeader:
 		return "latestExecutionPayloadHeader"
 	case LatestExecutionPayloadHeaderCapella:
-		return "LatestExecutionPayloadHeaderCapella"
-	case WithdrawalQueue:
-		return "WithdrawalQueue"
+		return "latestExecutionPayloadHeaderCapella"
+	case LatestExecutionPayloadHeaderDeneb:
+		return "latestExecutionPayloadHeaderDeneb"
+	case LatestExecutionPayloadBid:
+		return "latestExecutionPayloadBid"
+	case LatestExecutionPayloadBidHeze:
+		return "latestExecutionPayloadBidHeze"
 	case NextWithdrawalIndex:
-		return "NextWithdrawalIndex"
-	case NextPartialWithdrawalValidatorIndex:
-		return "NextPartialWithdrawalValidatorIndex"
+		return "nextWithdrawalIndex"
+	case NextWithdrawalValidatorIndex:
+		return "nextWithdrawalValidatorIndex"
+	case HistoricalSummaries:
+		return "historicalSummaries"
+	case DepositRequestsStartIndex:
+		return "depositRequestsStartIndex"
+	case DepositBalanceToConsume:
+		return "depositBalanceToConsume"
+	case ExitBalanceToConsume:
+		return "exitBalanceToConsume"
+	case EarliestExitEpoch:
+		return "earliestExitEpoch"
+	case ConsolidationBalanceToConsume:
+		return "consolidationBalanceToConsume"
+	case EarliestConsolidationEpoch:
+		return "earliestConsolidationEpoch"
+	case PendingDeposits:
+		return "pendingDeposits"
+	case PendingPartialWithdrawals:
+		return "pendingPartialWithdrawals"
+	case PendingConsolidations:
+		return "pendingConsolidations"
+	case ProposerLookahead:
+		return "proposerLookahead"
+	case Builders:
+		return "builders"
+	case NextWithdrawalBuilderIndex:
+		return "nextWithdrawalBuilderIndex"
+	case ExecutionPayloadAvailability:
+		return "executionPayloadAvailability"
+	case BuilderPendingPayments:
+		return "builderPendingPayments"
+	case BuilderPendingWithdrawals:
+		return "builderPendingWithdrawals"
+	case LatestBlockHash:
+		return "latestBlockHash"
+	case PayloadExpectedWithdrawals:
+		return "payloadExpectedWithdrawals"
+	case PTCWindow:
+		return "ptcWindow"
 	default:
-		return ""
+		return fmt.Sprintf("unknown field index number: %d", f)
 	}
 }
 
@@ -130,14 +191,50 @@ func (f FieldIndex) RealPosition() int {
 		return 22
 	case NextSyncCommittee:
 		return 23
-	case LatestExecutionPayloadHeader, LatestExecutionPayloadHeaderCapella:
+	case LatestExecutionPayloadHeader, LatestExecutionPayloadHeaderCapella, LatestExecutionPayloadHeaderDeneb, LatestBlockHash:
 		return 24
-	case WithdrawalQueue:
-		return 25
 	case NextWithdrawalIndex:
+		return 25
+	case NextWithdrawalValidatorIndex:
 		return 26
-	case NextPartialWithdrawalValidatorIndex:
+	case HistoricalSummaries:
 		return 27
+	case DepositRequestsStartIndex:
+		return 28
+	case DepositBalanceToConsume:
+		return 29
+	case ExitBalanceToConsume:
+		return 30
+	case EarliestExitEpoch:
+		return 31
+	case ConsolidationBalanceToConsume:
+		return 32
+	case EarliestConsolidationEpoch:
+		return 33
+	case PendingDeposits:
+		return 34
+	case PendingPartialWithdrawals:
+		return 35
+	case PendingConsolidations:
+		return 36
+	case ProposerLookahead:
+		return 37
+	case Builders:
+		return 38
+	case NextWithdrawalBuilderIndex:
+		return 39
+	case ExecutionPayloadAvailability:
+		return 40
+	case BuilderPendingPayments:
+		return 41
+	case BuilderPendingWithdrawals:
+		return 42
+	case LatestExecutionPayloadBid, LatestExecutionPayloadBidHeze:
+		return 43
+	case PayloadExpectedWithdrawals:
+		return 44
+	case PTCWindow:
+		return 45
 	default:
 		return -1
 	}
@@ -152,10 +249,6 @@ func (f FieldIndex) ElemsInChunk() (uint64, error) {
 	default:
 		return 0, errors.Errorf("field %d doesn't support element compression", f)
 	}
-}
-
-func (FieldIndex) Native() bool {
-	return true
 }
 
 // Below we define a set of useful enum values for the field
@@ -193,7 +286,31 @@ const (
 	NextSyncCommittee
 	LatestExecutionPayloadHeader
 	LatestExecutionPayloadHeaderCapella
-	WithdrawalQueue
+	LatestExecutionPayloadHeaderDeneb
+	LatestExecutionPayloadBid // Gloas: EIP-7732
 	NextWithdrawalIndex
-	NextPartialWithdrawalValidatorIndex
+	NextWithdrawalValidatorIndex
+	HistoricalSummaries
+	DepositRequestsStartIndex     // Electra: EIP-6110
+	DepositBalanceToConsume       // Electra: EIP-7251
+	ExitBalanceToConsume          // Electra: EIP-7251
+	EarliestExitEpoch             // Electra: EIP-7251
+	ConsolidationBalanceToConsume // Electra: EIP-7251
+	EarliestConsolidationEpoch    // Electra: EIP-7251
+	PendingDeposits               // Electra: EIP-7251
+	PendingPartialWithdrawals     // Electra: EIP-7251
+	PendingConsolidations         // Electra: EIP-7251
+	ProposerLookahead             // Fulu: EIP-7917
+	Builders                      // Gloas: EIP-7732
+	NextWithdrawalBuilderIndex    // Gloas: EIP-7732
+	ExecutionPayloadAvailability  // Gloas: EIP-7732
+	BuilderPendingPayments        // Gloas: EIP-7732
+	BuilderPendingWithdrawals     // Gloas: EIP-7732
+	LatestBlockHash               // Gloas: EIP-7732
+	PayloadExpectedWithdrawals    // Gloas: EIP-7732
+	PTCWindow                     // Gloas: EIP-7732
+	LatestExecutionPayloadBidHeze // Heze: EIP-7805
 )
+
+// Enumerator keeps track of the number of states created since the node's start.
+var Enumerator = &consensus_types.ThreadSafeEnumerator{}

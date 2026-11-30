@@ -1,43 +1,58 @@
 package doublylinkedtree
 
 import (
-	"context"
-
-	"github.com/pkg/errors"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/config/params"
 )
 
-// ResetBoostedProposerRoot sets the value of the proposer boosted root to zeros.
-func (f *ForkChoice) ResetBoostedProposerRoot(_ context.Context) error {
-	f.store.proposerBoostLock.Lock()
-	f.store.proposerBoostRoot = [32]byte{}
-	f.store.proposerBoostLock.Unlock()
+// applyProposerBoostScore applies the current proposer boost scores to the
+// relevant nodes.
+func (f *ForkChoice) applyProposerBoostScore() error {
+	s := f.store
+	proposerScore := uint64(0)
+	s.removePreviousProposerBoost()
+	if s.shouldApplyProposerBoost() {
+		proposerScore = s.applyNewProposerBoost()
+	}
+	s.previousProposerBoostRoot = s.proposerBoostRoot
+	s.previousProposerBoostScore = proposerScore
 	return nil
 }
 
-// Given a list of validator balances, we compute the proposer boost score
-// that should be given to a proposer based on their committee weight, derived from
-// the total active balances, the size of a committee, and a boost score constant.
-// IMPORTANT: The caller MUST pass in a list of validator balances where balances > 0 refer to active
-// validators while balances == 0 are for inactive validators.
-func computeProposerBoostScore(validatorBalances []uint64) (score uint64, err error) {
-	totalActiveBalance := uint64(0)
-	numActive := uint64(0)
-	for _, balance := range validatorBalances {
-		// We only consider balances > 0. The input slice should be constructed
-		// as balance > 0 for all active validators and 0 for inactive ones.
-		if balance == 0 {
-			continue
-		}
-		totalActiveBalance += balance
-		numActive += 1
-	}
-	if numActive == 0 {
-		// Should never happen.
-		err = errors.New("no active validators")
+func (s *Store) removePreviousProposerBoost() {
+	if s.previousProposerBoostRoot == params.BeaconConfig().ZeroHash {
 		return
 	}
-	committeeWeight := totalActiveBalance / uint64(params.BeaconConfig().SlotsPerEpoch)
-	score = (committeeWeight * params.BeaconConfig().ProposerScoreBoost) / 100
-	return
+	previousNode, ok := s.emptyNodeByRoot[s.previousProposerBoostRoot]
+	if !ok || previousNode == nil {
+		log.WithError(errInvalidProposerBoostRoot).Errorf("invalid prev root %#x", s.previousProposerBoostRoot)
+		return
+	}
+	n := previousNode.node
+	if n.balance < s.previousProposerBoostScore {
+		log.Errorf("invalid proposer boost score %d for node balance %d", s.previousProposerBoostScore, n.balance)
+		n.balance = 0
+		return
+	}
+	n.balance -= s.previousProposerBoostScore
+}
+
+// applyNewProposerBoost applies the new proposer boost and returns the new proposer boost score.
+func (s *Store) applyNewProposerBoost() uint64 {
+	if s.proposerBoostRoot == params.BeaconConfig().ZeroHash {
+		return 0
+	}
+	currentNode, ok := s.emptyNodeByRoot[s.proposerBoostRoot]
+	if !ok || currentNode == nil {
+		log.WithError(errInvalidProposerBoostRoot).Errorf("invalid current root %#x", s.proposerBoostRoot)
+		return 0
+	}
+	proposerScore := (s.committeeWeight * params.BeaconConfig().ProposerScoreBoost) / 100
+	currentNode.node.balance += proposerScore
+	return proposerScore
+}
+
+// ProposerBoost of fork choice store.
+func (s *Store) proposerBoost() [fieldparams.RootLength]byte {
+	return s.proposerBoostRoot
 }

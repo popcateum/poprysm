@@ -1,17 +1,16 @@
 package state_native_test
 
 import (
-	"context"
 	"testing"
 
-	coreState "github.com/prysmaticlabs/prysm/v3/beacon-chain/core/transition"
-	native "github.com/prysmaticlabs/prysm/v3/beacon-chain/state/state-native"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/crypto/rand"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
+	coreState "github.com/OffchainLabs/prysm/v7/beacon-chain/core/transition"
+	native "github.com/OffchainLabs/prysm/v7/beacon-chain/state/state-native"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/crypto/rand"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
 )
 
 func FuzzPhase0StateHashTreeRoot(f *testing.F) {
@@ -33,36 +32,36 @@ func FuzzPhase0StateHashTreeRoot(f *testing.F) {
 			// Perform a XOR on the byte of the selected index.
 			stateSSZ[num] ^= diffBuffer[i+8]
 		}
-		pbState := &ethpb.BeaconState{}
-		err := pbState.UnmarshalSSZ(stateSSZ)
+		container := &ethpb.BeaconState{}
+		err := container.UnmarshalSSZ(stateSSZ)
 		if err != nil {
 			return
 		}
-		nativeState, err := native.InitializeFromProtoPhase0(pbState)
+		nativeState, err := native.New(container)
 		assert.NoError(t, err)
 
 		slotsToTransition %= 100
-		stateObj, err := native.InitializeFromProtoUnsafePhase0(pbState)
+		stateObj, err := native.NewUnsafe(container)
 		assert.NoError(t, err)
-		for stateObj.Slot() < types.Slot(slotsToTransition) {
-			stateObj, err = coreState.ProcessSlots(context.Background(), stateObj, stateObj.Slot()+1)
+		for stateObj.Slot() < primitives.Slot(slotsToTransition) {
+			stateObj, err = coreState.ProcessSlots(t.Context(), stateObj, stateObj.Slot()+1)
 			assert.NoError(t, err)
 			stateObj.Copy()
 
-			nativeState, err = coreState.ProcessSlots(context.Background(), nativeState, nativeState.Slot()+1)
+			nativeState, err = coreState.ProcessSlots(t.Context(), nativeState, nativeState.Slot()+1)
 			assert.NoError(t, err)
 			nativeState.Copy()
 		}
 		assert.NoError(t, err)
 		// Perform a cold HTR calculation by initializing a new state.
-		innerState, ok := stateObj.ToProtoUnsafe().(*ethpb.BeaconState)
-		assert.Equal(t, true, ok, "inner state is a not a beacon state proto")
-		newState, err := native.InitializeFromProtoUnsafePhase0(innerState)
+		innerState, ok := stateObj.ToContainerUnsafe().(*ethpb.BeaconState)
+		assert.Equal(t, true, ok, "inner state is not a beacon state container")
+		newState, err := native.NewUnsafe(innerState)
 		assert.NoError(t, err)
 
-		newRt, newErr := newState.HashTreeRoot(context.Background())
-		rt, err := stateObj.HashTreeRoot(context.Background())
-		nativeRt, nativeErr := nativeState.HashTreeRoot(context.Background())
+		newRt, newErr := newState.HashTreeRoot(t.Context())
+		rt, err := stateObj.HashTreeRoot(t.Context())
+		nativeRt, nativeErr := nativeState.HashTreeRoot(t.Context())
 
 		assert.Equal(t, newErr != nil, err != nil)
 		assert.Equal(t, newErr != nil, nativeErr != nil)
@@ -102,38 +101,38 @@ func FuzzAltairStateHashTreeRoot(f *testing.F) {
 			// Perform a XOR on the byte of the selected index.
 			stateSSZ[num] ^= diffBuffer[i+8]
 		}
-		pbState := &ethpb.BeaconStateAltair{}
-		err := pbState.UnmarshalSSZ(stateSSZ)
+		container := &ethpb.BeaconStateAltair{}
+		err := container.UnmarshalSSZ(stateSSZ)
 		if err != nil {
 			return
 		}
-		nativeState, err := native.InitializeFromProtoAltair(pbState)
+		nativeState, err := native.New(container)
 		if err != nil {
 			return
 		}
 
 		slotsToTransition %= 100
-		stateObj, err := native.InitializeFromProtoUnsafeAltair(pbState)
+		stateObj, err := native.NewUnsafe(container)
 		assert.NoError(t, err)
-		for stateObj.Slot() < types.Slot(slotsToTransition) {
-			stateObj, err = coreState.ProcessSlots(context.Background(), stateObj, stateObj.Slot()+1)
+		for stateObj.Slot() < primitives.Slot(slotsToTransition) {
+			stateObj, err = coreState.ProcessSlots(t.Context(), stateObj, stateObj.Slot()+1)
 			assert.NoError(t, err)
 			stateObj.Copy()
 
-			nativeState, err = coreState.ProcessSlots(context.Background(), nativeState, nativeState.Slot()+1)
+			nativeState, err = coreState.ProcessSlots(t.Context(), nativeState, nativeState.Slot()+1)
 			assert.NoError(t, err)
 			nativeState.Copy()
 		}
 		assert.NoError(t, err)
 		// Perform a cold HTR calculation by initializing a new state.
-		innerState, ok := stateObj.ToProtoUnsafe().(*ethpb.BeaconStateAltair)
-		assert.Equal(t, true, ok, "inner state is a not a beacon state altair proto")
-		newState, err := native.InitializeFromProtoUnsafeAltair(innerState)
+		innerState, ok := stateObj.ToContainerUnsafe().(*ethpb.BeaconStateAltair)
+		assert.Equal(t, true, ok, "inner state is not a beacon state altair container")
+		newState, err := native.NewUnsafe(innerState)
 		assert.NoError(t, err)
 
-		newRt, newErr := newState.HashTreeRoot(context.Background())
-		rt, err := stateObj.HashTreeRoot(context.Background())
-		nativeRt, nativeErr := nativeState.HashTreeRoot(context.Background())
+		newRt, newErr := newState.HashTreeRoot(t.Context())
+		rt, err := stateObj.HashTreeRoot(t.Context())
+		nativeRt, nativeErr := nativeState.HashTreeRoot(t.Context())
 		assert.Equal(t, newErr != nil, err != nil)
 		assert.Equal(t, newErr != nil, nativeErr != nil)
 		if err == nil {
@@ -172,38 +171,38 @@ func FuzzBellatrixStateHashTreeRoot(f *testing.F) {
 			// Perform a XOR on the byte of the selected index.
 			stateSSZ[num] ^= diffBuffer[i+8]
 		}
-		pbState := &ethpb.BeaconStateBellatrix{}
-		err := pbState.UnmarshalSSZ(stateSSZ)
+		container := &ethpb.BeaconStateBellatrix{}
+		err := container.UnmarshalSSZ(stateSSZ)
 		if err != nil {
 			return
 		}
-		nativeState, err := native.InitializeFromProtoBellatrix(pbState)
+		nativeState, err := native.New(container)
 		if err != nil {
 			return
 		}
 
 		slotsToTransition %= 100
-		stateObj, err := native.InitializeFromProtoUnsafeBellatrix(pbState)
+		stateObj, err := native.NewUnsafe(container)
 		assert.NoError(t, err)
-		for stateObj.Slot() < types.Slot(slotsToTransition) {
-			stateObj, err = coreState.ProcessSlots(context.Background(), stateObj, stateObj.Slot()+1)
+		for stateObj.Slot() < primitives.Slot(slotsToTransition) {
+			stateObj, err = coreState.ProcessSlots(t.Context(), stateObj, stateObj.Slot()+1)
 			assert.NoError(t, err)
 			stateObj.Copy()
 
-			nativeState, err = coreState.ProcessSlots(context.Background(), nativeState, nativeState.Slot()+1)
+			nativeState, err = coreState.ProcessSlots(t.Context(), nativeState, nativeState.Slot()+1)
 			assert.NoError(t, err)
 			nativeState.Copy()
 		}
 		assert.NoError(t, err)
 		// Perform a cold HTR calculation by initializing a new state.
-		innerState, ok := stateObj.ToProtoUnsafe().(*ethpb.BeaconStateBellatrix)
-		assert.Equal(t, true, ok, "inner state is a not a beacon state bellatrix proto")
-		newState, err := native.InitializeFromProtoUnsafeBellatrix(innerState)
+		innerState, ok := stateObj.ToContainerUnsafe().(*ethpb.BeaconStateBellatrix)
+		assert.Equal(t, true, ok, "inner state is not a beacon state bellatrix container")
+		newState, err := native.NewUnsafe(innerState)
 		assert.NoError(t, err)
 
-		newRt, newErr := newState.HashTreeRoot(context.Background())
-		rt, err := stateObj.HashTreeRoot(context.Background())
-		nativeRt, nativeErr := nativeState.HashTreeRoot(context.Background())
+		newRt, newErr := newState.HashTreeRoot(t.Context())
+		rt, err := stateObj.HashTreeRoot(t.Context())
+		nativeRt, nativeErr := nativeState.HashTreeRoot(t.Context())
 		assert.Equal(t, newErr != nil, err != nil)
 		assert.Equal(t, newErr != nil, nativeErr != nil)
 		if err == nil {
@@ -242,38 +241,108 @@ func FuzzCapellaStateHashTreeRoot(f *testing.F) {
 			// Perform a XOR on the byte of the selected index.
 			stateSSZ[num] ^= diffBuffer[i+8]
 		}
-		pbState := &ethpb.BeaconStateCapella{}
-		err := pbState.UnmarshalSSZ(stateSSZ)
+		container := &ethpb.BeaconStateCapella{}
+		err := container.UnmarshalSSZ(stateSSZ)
 		if err != nil {
 			return
 		}
-		nativeState, err := native.InitializeFromProtoCapella(pbState)
+		nativeState, err := native.New(container)
 		if err != nil {
 			return
 		}
 
 		slotsToTransition %= 100
-		stateObj, err := native.InitializeFromProtoUnsafeCapella(pbState)
+		stateObj, err := native.NewUnsafe(container)
 		assert.NoError(t, err)
-		for stateObj.Slot() < types.Slot(slotsToTransition) {
-			stateObj, err = coreState.ProcessSlots(context.Background(), stateObj, stateObj.Slot()+1)
+		for stateObj.Slot() < primitives.Slot(slotsToTransition) {
+			stateObj, err = coreState.ProcessSlots(t.Context(), stateObj, stateObj.Slot()+1)
 			assert.NoError(t, err)
 			stateObj.Copy()
 
-			nativeState, err = coreState.ProcessSlots(context.Background(), nativeState, nativeState.Slot()+1)
+			nativeState, err = coreState.ProcessSlots(t.Context(), nativeState, nativeState.Slot()+1)
 			assert.NoError(t, err)
 			nativeState.Copy()
 		}
 		assert.NoError(t, err)
 		// Perform a cold HTR calculation by initializing a new state.
-		innerState, ok := stateObj.ToProtoUnsafe().(*ethpb.BeaconStateCapella)
-		assert.Equal(t, true, ok, "inner state is a not a beacon state bellatrix proto")
-		newState, err := native.InitializeFromProtoUnsafeCapella(innerState)
+		innerState, ok := stateObj.ToContainerUnsafe().(*ethpb.BeaconStateCapella)
+		assert.Equal(t, true, ok, "inner state is not a beacon state capella container")
+		newState, err := native.NewUnsafe(innerState)
 		assert.NoError(t, err)
 
-		newRt, newErr := newState.HashTreeRoot(context.Background())
-		rt, err := stateObj.HashTreeRoot(context.Background())
-		nativeRt, nativeErr := nativeState.HashTreeRoot(context.Background())
+		newRt, newErr := newState.HashTreeRoot(t.Context())
+		rt, err := stateObj.HashTreeRoot(t.Context())
+		nativeRt, nativeErr := nativeState.HashTreeRoot(t.Context())
+		assert.Equal(t, newErr != nil, err != nil)
+		assert.Equal(t, newErr != nil, nativeErr != nil)
+		if err == nil {
+			assert.Equal(t, rt, newRt)
+			assert.Equal(t, rt, nativeRt)
+		}
+
+		newSSZ, newErr := newState.MarshalSSZ()
+		stateObjSSZ, err := stateObj.MarshalSSZ()
+		nativeSSZ, nativeErr := nativeState.MarshalSSZ()
+		assert.Equal(t, newErr != nil, err != nil)
+		assert.Equal(t, newErr != nil, nativeErr != nil)
+		if err == nil {
+			assert.DeepEqual(t, newSSZ, stateObjSSZ)
+			assert.DeepEqual(t, newSSZ, nativeSSZ)
+		}
+	})
+}
+
+func FuzzDenebStateHashTreeRoot(f *testing.F) {
+	gState, _ := util.DeterministicGenesisStateDeneb(f, 100)
+	output, err := gState.MarshalSSZ()
+	assert.NoError(f, err)
+	randPool := make([]byte, 100)
+	_, err = rand.NewDeterministicGenerator().Read(randPool)
+	assert.NoError(f, err)
+	f.Add(randPool, uint64(10))
+	f.Fuzz(func(t *testing.T, diffBuffer []byte, slotsToTransition uint64) {
+		stateSSZ := bytesutil.SafeCopyBytes(output)
+		for i := 0; i < len(diffBuffer); i += 9 {
+			if i+8 >= len(diffBuffer) {
+				return
+			}
+			num := bytesutil.BytesToUint64BigEndian(diffBuffer[i : i+8])
+			num %= uint64(len(diffBuffer))
+			// Perform a XOR on the byte of the selected index.
+			stateSSZ[num] ^= diffBuffer[i+8]
+		}
+		container := &ethpb.BeaconStateDeneb{}
+		err := container.UnmarshalSSZ(stateSSZ)
+		if err != nil {
+			return
+		}
+		nativeState, err := native.New(container)
+		if err != nil {
+			return
+		}
+
+		slotsToTransition %= 100
+		stateObj, err := native.NewUnsafe(container)
+		assert.NoError(t, err)
+		for stateObj.Slot() < primitives.Slot(slotsToTransition) {
+			stateObj, err = coreState.ProcessSlots(t.Context(), stateObj, stateObj.Slot()+1)
+			assert.NoError(t, err)
+			stateObj.Copy()
+
+			nativeState, err = coreState.ProcessSlots(t.Context(), nativeState, nativeState.Slot()+1)
+			assert.NoError(t, err)
+			nativeState.Copy()
+		}
+		assert.NoError(t, err)
+		// Perform a cold HTR calculation by initializing a new state.
+		innerState, ok := stateObj.ToContainerUnsafe().(*ethpb.BeaconStateDeneb)
+		assert.Equal(t, true, ok, "inner state is not a beacon state deneb container")
+		newState, err := native.NewUnsafe(innerState)
+		assert.NoError(t, err)
+
+		newRt, newErr := newState.HashTreeRoot(t.Context())
+		rt, err := stateObj.HashTreeRoot(t.Context())
+		nativeRt, nativeErr := nativeState.HashTreeRoot(t.Context())
 		assert.Equal(t, newErr != nil, err != nil)
 		assert.Equal(t, newErr != nil, nativeErr != nil)
 		if err == nil {

@@ -5,12 +5,14 @@ package blst_test
 import (
 	"bytes"
 	"errors"
+	"math/rand"
+	"sync"
 	"testing"
 
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls/blst"
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls/common"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls/blst"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls/common"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
 )
 
 func TestPublicKeyFromBytes(t *testing.T) {
@@ -90,6 +92,131 @@ func TestPublicKey_Aggregate(t *testing.T) {
 	aggKey := blst.AggregateMultiplePubkeys([]common.PublicKey{priv.PublicKey(), priv2.PublicKey()})
 
 	require.DeepEqual(t, resKey.Marshal(), aggKey.Marshal(), "Pubkey does not match up")
+}
+
+func TestSubtractPublicKey(t *testing.T) {
+	keys := make([]common.PublicKey, 64)
+	for i := range keys {
+		priv, err := blst.RandKey()
+		require.NoError(t, err)
+		keys[i] = priv.PublicKey()
+	}
+	all := blst.AggregateMultiplePubkeys(keys)
+
+	// check splits keys by the absent flags.
+	// asserts agg(all) - agg(absent) == agg(present).
+	check := func(t *testing.T, absent []bool) {
+		var present, missing []common.PublicKey
+		for i, k := range keys {
+			if absent[i] {
+				missing = append(missing, k)
+			} else {
+				present = append(present, k)
+			}
+		}
+		got := blst.SubtractPublicKey(all, blst.AggregateMultiplePubkeys(missing))
+		require.Equal(t, true, got.Equals(blst.AggregateMultiplePubkeys(present)))
+		require.Equal(t, len(present) == 0, got.IsInfinite())
+	}
+
+	t.Run("random", func(t *testing.T) {
+		r := rand.New(rand.NewSource(1))
+		for range 20 {
+			absent := make([]bool, len(keys))
+			for i := range absent {
+				absent[i] = r.Intn(2) == 0
+			}
+			check(t, absent)
+		}
+	})
+	t.Run("absent empty", func(t *testing.T) {
+		check(t, make([]bool, len(keys)))
+	})
+	t.Run("absent all but one", func(t *testing.T) {
+		absent := make([]bool, len(keys))
+		for i := 1; i < len(absent); i++ {
+			absent[i] = true
+		}
+		check(t, absent)
+	})
+	t.Run("absent all", func(t *testing.T) {
+		absent := make([]bool, len(keys))
+		for i := range absent {
+			absent[i] = true
+		}
+		check(t, absent)
+	})
+	t.Run("does not mutate inputs", func(t *testing.T) {
+		before := all.Marshal()
+		sub := keys[0].Marshal()
+		blst.SubtractPublicKey(all, keys[0])
+		require.DeepEqual(t, before, all.Marshal())
+		require.DeepEqual(t, sub, keys[0].Marshal())
+	})
+}
+
+func TestPublicKey_Aggregation_NoCorruption(t *testing.T) {
+	var pubkeys []common.PublicKey
+	for range 100 {
+		priv, err := blst.RandKey()
+		require.NoError(t, err)
+		pubkey := priv.PublicKey()
+		pubkeys = append(pubkeys, pubkey)
+	}
+
+	var compressedKeys [][]byte
+	// Fill up the cache
+	for _, pkey := range pubkeys {
+		_, err := blst.PublicKeyFromBytes(pkey.Marshal())
+		require.NoError(t, err)
+		compressedKeys = append(compressedKeys, pkey.Marshal())
+	}
+
+	wg := new(sync.WaitGroup)
+
+	// Aggregate different sets of keys.
+	wg.Go(func() {
+		_, err := blst.AggregatePublicKeys(compressedKeys)
+		require.NoError(t, err)
+	})
+
+	wg.Go(func() {
+		_, err := blst.AggregatePublicKeys(compressedKeys[:10])
+		require.NoError(t, err)
+	})
+
+	wg.Go(func() {
+		_, err := blst.AggregatePublicKeys(compressedKeys[:40])
+		require.NoError(t, err)
+	})
+
+	wg.Go(func() {
+		_, err := blst.AggregatePublicKeys(compressedKeys[20:60])
+		require.NoError(t, err)
+	})
+
+	wg.Go(func() {
+		_, err := blst.AggregatePublicKeys(compressedKeys[80:])
+		require.NoError(t, err)
+	})
+
+	wg.Go(func() {
+		_, err := blst.AggregatePublicKeys(compressedKeys[60:90])
+		require.NoError(t, err)
+	})
+
+	wg.Go(func() {
+		_, err := blst.AggregatePublicKeys(compressedKeys[40:99])
+		require.NoError(t, err)
+	})
+
+	wg.Wait()
+
+	for _, pkey := range pubkeys {
+		cachedPubkey, err := blst.PublicKeyFromBytes(pkey.Marshal())
+		require.NoError(t, err)
+		assert.Equal(t, true, cachedPubkey.Equals(pkey))
+	}
 }
 
 func TestPublicKeysEmpty(t *testing.T) {

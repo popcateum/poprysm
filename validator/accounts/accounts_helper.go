@@ -7,16 +7,16 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/OffchainLabs/prysm/v7/cmd/validator/flags"
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	"github.com/OffchainLabs/prysm/v7/io/prompt"
+	"github.com/OffchainLabs/prysm/v7/validator/accounts/petnames"
+	"github.com/OffchainLabs/prysm/v7/validator/accounts/userprompt"
 	"github.com/logrusorgru/aurora"
 	"github.com/manifoldco/promptui"
 	"github.com/pkg/errors"
-	"github.com/prysmaticlabs/prysm/v3/cmd/validator/flags"
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	"github.com/prysmaticlabs/prysm/v3/io/prompt"
-	"github.com/prysmaticlabs/prysm/v3/validator/accounts/petnames"
-	"github.com/prysmaticlabs/prysm/v3/validator/accounts/userprompt"
 	"github.com/urfave/cli/v2"
 )
 
@@ -42,10 +42,15 @@ func selectAccounts(selectionPrompt string, pubKeys [][fieldparams.BLSPubkeyLeng
 	exit := "Done selecting"
 	results := make([]int, 0)
 	au := aurora.NewAurora(true)
+	if len(pubKeyStrings) > 5 {
+		log.Warnf("There are more than %d potential public keys to exit, please consider using the --%s or --%s flags", 5, flags.VoluntaryExitPublicKeysFlag.Name, flags.ExitAllFlag.Name)
+	}
+	log.Infof("Found a total of %d keys", len(pubKeyStrings))
 	for result != exit {
 		p := promptui.Select{
 			Label:        selectionPrompt,
 			HideSelected: true,
+			Size:         10, // Display 10 items at a time.
 			Items:        append([]string{exit, allAccountsText}, pubKeyStrings...),
 			Templates:    templates,
 		}
@@ -60,7 +65,7 @@ func selectAccounts(selectionPrompt string, pubKeys [][fieldparams.BLSPubkeyLeng
 		}
 		if result == allAccountsText {
 			fmt.Printf("%s\n", au.BrightRed("[Selected all accounts]").Bold())
-			for i := 0; i < len(pubKeys); i++ {
+			for i := range pubKeys {
 				results = append(results, i)
 			}
 			break
@@ -141,7 +146,14 @@ func FilterExitAccountsFromUserInput(
 	cliCtx *cli.Context,
 	r io.Reader,
 	validatingPublicKeys [][fieldparams.BLSPubkeyLength]byte,
+	forceExit bool,
 ) (rawPubKeys [][]byte, formattedPubKeys []string, err error) {
+	writeToFile := len(cliCtx.String(flags.VoluntaryExitJSONOutputPathFlag.Name)) > 0
+	// With --exit-json-output-dir, exits are only written to files and never broadcast.
+	actionText := "perform a voluntary exit on"
+	if writeToFile {
+		actionText = "write a signed voluntary exit file (the exit will NOT be broadcast) for"
+	}
 	if !cliCtx.IsSet(flags.ExitAllFlag.Name) {
 		// Allow the user to interactively select the accounts to exit or optionally
 		// provide them via cli flags as a string of comma-separated, hex strings.
@@ -164,10 +176,8 @@ func FilterExitAccountsFromUserInput(
 		allAccountStr := strings.Join(formattedPubKeys, ", ")
 		if !cliCtx.IsSet(flags.VoluntaryExitPublicKeysFlag.Name) {
 			if len(filteredPubKeys) == 1 {
-				promptText := "Are you sure you want to perform a voluntary exit on 1 account? (%s) Y/N"
-				resp, err := prompt.ValidatePrompt(
-					r, fmt.Sprintf(promptText, au.BrightGreen(formattedPubKeys[0])), prompt.ValidateYesOrNo,
-				)
+				promptText := fmt.Sprintf("Are you sure you want to %s 1 account? (%s) Y/N", actionText, au.BrightGreen(formattedPubKeys[0]))
+				resp, err := prompt.ValidatePrompt(r, promptText, prompt.ValidateYesOrNo)
 				if err != nil {
 					return nil, nil, err
 				}
@@ -175,13 +185,15 @@ func FilterExitAccountsFromUserInput(
 					return nil, nil, nil
 				}
 			} else {
-				promptText := "Are you sure you want to perform a voluntary exit on %d accounts? (%s) Y/N"
+				var promptText string
 				if len(filteredPubKeys) == len(validatingPublicKeys) {
 					promptText = fmt.Sprintf(
-						"Are you sure you want to perform a voluntary exit on all accounts? Y/N (%s)",
-						au.BrightGreen(allAccountStr))
+						"Are you sure you want to %s all accounts? Y/N (%s)",
+						actionText, au.BrightGreen(allAccountStr))
 				} else {
-					promptText = fmt.Sprintf(promptText, len(filteredPubKeys), au.BrightGreen(allAccountStr))
+					promptText = fmt.Sprintf(
+						"Are you sure you want to %s %d accounts? (%s) Y/N",
+						actionText, len(filteredPubKeys), au.BrightGreen(allAccountStr))
 				}
 				resp, err := prompt.ValidatePrompt(r, promptText, prompt.ValidateYesOrNo)
 				if err != nil {
@@ -194,26 +206,30 @@ func FilterExitAccountsFromUserInput(
 		}
 	} else {
 		rawPubKeys, formattedPubKeys = prepareAllKeys(validatingPublicKeys)
-		fmt.Printf("About to perform a voluntary exit of %d accounts\n", len(rawPubKeys))
+		if writeToFile {
+			fmt.Printf("About to write signed voluntary exit files (no exits will be broadcast) for %d accounts\n", len(rawPubKeys))
+		} else {
+			fmt.Printf("About to perform a voluntary exit of %d accounts\n", len(rawPubKeys))
+		}
 	}
 
-	promptHeader := au.Red("===============IMPORTANT===============")
-	promptDescription := "Withdrawing funds is not possible in Phase 0 of the system. " +
-		"Please navigate to the following website and make sure you understand the current implications " +
-		"of a voluntary exit before making the final decision:"
-	promptURL := au.Blue("https://docs.prylabs.network/docs/wallet/exiting-a-validator/#withdrawal-delay-warning")
-	promptQuestion := "If you still want to continue with the voluntary exit, please input a phrase found at the end " +
-		"of the page from the above URL"
-	promptText := fmt.Sprintf("%s\n%s\n%s\n%s", promptHeader, promptDescription, promptURL, promptQuestion)
-	resp, err := prompt.ValidatePrompt(r, promptText, func(input string) error {
-		return prompt.ValidatePhrase(input, ExitPassphrase)
-	})
+	if forceExit {
+		return rawPubKeys, formattedPubKeys, nil
+	}
+
+	promptHeader := au.Red("===============CONFIRMATION NEEDED===============")
+	promptQuestion := "continue with the voluntary exit? (y/n)"
+	if writeToFile {
+		promptQuestion = "continue writing signed voluntary exit files? No exits will be broadcast to the network. (y/n)"
+	}
+	promptText := fmt.Sprintf("%s\n%s", promptHeader, promptQuestion)
+	resp, err := prompt.ValidatePrompt(r, promptText, prompt.ValidateYesOrNo)
 	if err != nil {
 		return nil, nil, err
 	}
 	if strings.EqualFold(resp, "n") {
+		log.Info("Voluntary exit aborted")
 		return nil, nil, nil
 	}
-
 	return rawPubKeys, formattedPubKeys, nil
 }

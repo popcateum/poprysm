@@ -7,12 +7,14 @@ import (
 	"sync"
 	"testing"
 
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/validator/db/common"
 	logTest "github.com/sirupsen/logrus/hooks/test"
 	bolt "go.etcd.io/bbolt"
 )
@@ -22,9 +24,9 @@ func TestPendingAttestationRecords_Flush(t *testing.T) {
 
 	// Add 5 atts
 	num := 5
-	for i := 0; i < num; i++ {
-		queue.Append(&AttestationRecord{
-			Target: types.Epoch(i),
+	for i := range num {
+		queue.Append(&common.AttestationRecord{
+			Target: primitives.Epoch(i),
 		})
 	}
 
@@ -36,14 +38,14 @@ func TestPendingAttestationRecords_Flush(t *testing.T) {
 func TestPendingAttestationRecords_Len(t *testing.T) {
 	queue := NewQueuedAttestationRecords()
 	assert.Equal(t, queue.Len(), 0)
-	queue.Append(&AttestationRecord{})
+	queue.Append(&common.AttestationRecord{})
 	assert.Equal(t, queue.Len(), 1)
 	queue.Flush()
 	assert.Equal(t, queue.Len(), 0)
 }
 
 func TestStore_CheckSlashableAttestation_DoubleVote(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	numValidators := 1
 	pubKeys := make([][fieldparams.BLSPubkeyLength]byte, numValidators)
 	validatorDB := setupDB(t, pubKeys)
@@ -93,14 +95,14 @@ func TestStore_CheckSlashableAttestation_DoubleVote(t *testing.T) {
 			err := validatorDB.SaveAttestationForPubKey(
 				ctx,
 				pubKeys[0],
-				tt.existingSigningRoot,
+				tt.existingSigningRoot[:],
 				tt.existingAttestation,
 			)
 			require.NoError(t, err)
 			slashingKind, err := validatorDB.CheckSlashableAttestation(
 				ctx,
 				pubKeys[0],
-				tt.incomingSigningRoot,
+				tt.incomingSigningRoot[:],
 				tt.incomingAttestation,
 			)
 			if tt.want {
@@ -113,35 +115,60 @@ func TestStore_CheckSlashableAttestation_DoubleVote(t *testing.T) {
 	}
 }
 
+func TestStore_CheckSlashableAttestation_RepeatWithoutSigningRoot(t *testing.T) {
+	ctx := t.Context()
+	pubKeys := make([][fieldparams.BLSPubkeyLength]byte, 1)
+	validatorDB := setupDB(t, pubKeys)
+
+	// Save an attestation without signing root, as an import from an EIP-3076 interchange file would do.
+	err := validatorDB.SaveAttestationsForPubKey(ctx, pubKeys[0], [][]byte{nil}, []*ethpb.IndexedAttestation{createAttestation(2, 4)})
+	require.NoError(t, err)
+
+	// When signing, a repeat without signing root is a double vote.
+	slashingKind, err := validatorDB.CheckSlashableAttestation(ctx, pubKeys[0], nil, createAttestation(2, 4))
+	require.NotNil(t, err)
+	assert.Equal(t, DoubleVote, slashingKind)
+
+	// When importing, a repeat without signing root is not a double vote.
+	slashingKind, err = validatorDB.checkSlashableImportedAttestation(ctx, pubKeys[0], nil, createAttestation(2, 4))
+	require.NoError(t, err)
+	assert.Equal(t, NotSlashable, slashingKind)
+
+	// When importing, another source epoch for the same target epoch is still a double vote.
+	slashingKind, err = validatorDB.checkSlashableImportedAttestation(ctx, pubKeys[0], nil, createAttestation(3, 4))
+	require.NotNil(t, err)
+	assert.Equal(t, DoubleVote, slashingKind)
+}
+
 func TestStore_CheckSlashableAttestation_SurroundVote_MultipleTargetsPerSource(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	numValidators := 1
 	pubKeys := make([][fieldparams.BLSPubkeyLength]byte, numValidators)
 	validatorDB := setupDB(t, pubKeys)
 
 	// Create an attestation with source 1 and target 50, save it.
 	firstAtt := createAttestation(1, 50)
-	err := validatorDB.SaveAttestationForPubKey(ctx, pubKeys[0], [32]byte{0}, firstAtt)
+	err := validatorDB.SaveAttestationForPubKey(ctx, pubKeys[0], []byte{0}, firstAtt)
 	require.NoError(t, err)
 
 	// Create an attestation with source 1 and target 100, save it.
 	secondAtt := createAttestation(1, 100)
-	err = validatorDB.SaveAttestationForPubKey(ctx, pubKeys[0], [32]byte{1}, secondAtt)
+	err = validatorDB.SaveAttestationForPubKey(ctx, pubKeys[0], []byte{1}, secondAtt)
 	require.NoError(t, err)
 
 	// Create an attestation with source 0 and target 51, which should surround
 	// our first attestation. Given there can be multiple attested target epochs per
 	// source epoch, we expect our logic to be able to catch this slashable offense.
 	evilAtt := createAttestation(firstAtt.Data.Source.Epoch-1, firstAtt.Data.Target.Epoch+1)
-	slashable, err := validatorDB.CheckSlashableAttestation(ctx, pubKeys[0], [32]byte{2}, evilAtt)
+	slashable, err := validatorDB.CheckSlashableAttestation(ctx, pubKeys[0], []byte{2}, evilAtt)
 	require.NotNil(t, err)
 	assert.Equal(t, SurroundingVote, slashable)
 }
 
 func TestStore_CheckSlashableAttestation_SurroundVote_54kEpochs(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	numValidators := 1
-	numEpochs := types.Epoch(54000)
+	numEpochs := primitives.Epoch(54000)
 	pubKeys := make([][fieldparams.BLSPubkeyLength]byte, numValidators)
 	validatorDB := setupDB(t, pubKeys)
 
@@ -157,7 +184,7 @@ func TestStore_CheckSlashableAttestation_SurroundVote_54kEpochs(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for epoch := types.Epoch(1); epoch < numEpochs; epoch++ {
+		for epoch := primitives.Epoch(1); epoch < numEpochs; epoch++ {
 			att := createAttestation(epoch-1, epoch)
 			sourceEpoch := bytesutil.EpochToBytesBigEndian(att.Data.Source.Epoch)
 			targetEpoch := bytesutil.EpochToBytesBigEndian(att.Data.Target.Epoch)
@@ -171,31 +198,31 @@ func TestStore_CheckSlashableAttestation_SurroundVote_54kEpochs(t *testing.T) {
 
 	tests := []struct {
 		name        string
-		signingRoot [32]byte
+		signingRoot []byte
 		attestation *ethpb.IndexedAttestation
 		want        SlashingKind
 	}{
 		{
 			name:        "surround vote at half of the weak subjectivity period",
-			signingRoot: [32]byte{},
+			signingRoot: []byte{},
 			attestation: createAttestation(numEpochs/2, numEpochs),
 			want:        SurroundingVote,
 		},
 		{
 			name:        "spanning genesis to weak subjectivity period surround vote",
-			signingRoot: [32]byte{},
+			signingRoot: []byte{},
 			attestation: createAttestation(0, numEpochs),
 			want:        SurroundingVote,
 		},
 		{
 			name:        "simple surround vote at end of weak subjectivity period",
-			signingRoot: [32]byte{},
+			signingRoot: []byte{},
 			attestation: createAttestation(numEpochs-3, numEpochs),
 			want:        SurroundingVote,
 		},
 		{
 			name:        "non-slashable vote",
-			signingRoot: [32]byte{},
+			signingRoot: []byte{},
 			attestation: createAttestation(numEpochs, numEpochs+1),
 			want:        NotSlashable,
 		},
@@ -212,7 +239,7 @@ func TestStore_CheckSlashableAttestation_SurroundVote_54kEpochs(t *testing.T) {
 }
 
 func TestLowestSignedSourceEpoch_SaveRetrieve(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	validatorDB, err := NewKVStore(ctx, t.TempDir(), &Config{})
 	require.NoError(t, err, "Failed to instantiate DB")
 	t.Cleanup(func() {
@@ -224,54 +251,54 @@ func TestLowestSignedSourceEpoch_SaveRetrieve(t *testing.T) {
 	// Can save.
 	require.NoError(
 		t,
-		validatorDB.SaveAttestationForPubKey(ctx, p0, [32]byte{}, createAttestation(100, 101)),
+		validatorDB.SaveAttestationForPubKey(ctx, p0, []byte{}, createAttestation(100, 101)),
 	)
 	require.NoError(
 		t,
-		validatorDB.SaveAttestationForPubKey(ctx, p1, [32]byte{}, createAttestation(200, 201)),
+		validatorDB.SaveAttestationForPubKey(ctx, p1, []byte{}, createAttestation(200, 201)),
 	)
 	got, _, err := validatorDB.LowestSignedSourceEpoch(ctx, p0)
 	require.NoError(t, err)
-	require.Equal(t, types.Epoch(100), got)
+	require.Equal(t, primitives.Epoch(100), got)
 	got, _, err = validatorDB.LowestSignedSourceEpoch(ctx, p1)
 	require.NoError(t, err)
-	require.Equal(t, types.Epoch(200), got)
+	require.Equal(t, primitives.Epoch(200), got)
 
 	// Can replace.
 	require.NoError(
 		t,
-		validatorDB.SaveAttestationForPubKey(ctx, p0, [32]byte{}, createAttestation(99, 100)),
+		validatorDB.SaveAttestationForPubKey(ctx, p0, []byte{}, createAttestation(99, 100)),
 	)
 	require.NoError(
 		t,
-		validatorDB.SaveAttestationForPubKey(ctx, p1, [32]byte{}, createAttestation(199, 200)),
+		validatorDB.SaveAttestationForPubKey(ctx, p1, []byte{}, createAttestation(199, 200)),
 	)
 	got, _, err = validatorDB.LowestSignedSourceEpoch(ctx, p0)
 	require.NoError(t, err)
-	require.Equal(t, types.Epoch(99), got)
+	require.Equal(t, primitives.Epoch(99), got)
 	got, _, err = validatorDB.LowestSignedSourceEpoch(ctx, p1)
 	require.NoError(t, err)
-	require.Equal(t, types.Epoch(199), got)
+	require.Equal(t, primitives.Epoch(199), got)
 
 	// Can not replace.
 	require.NoError(
 		t,
-		validatorDB.SaveAttestationForPubKey(ctx, p0, [32]byte{}, createAttestation(100, 101)),
+		validatorDB.SaveAttestationForPubKey(ctx, p0, []byte{}, createAttestation(100, 101)),
 	)
 	require.NoError(
 		t,
-		validatorDB.SaveAttestationForPubKey(ctx, p1, [32]byte{}, createAttestation(200, 201)),
+		validatorDB.SaveAttestationForPubKey(ctx, p1, []byte{}, createAttestation(200, 201)),
 	)
 	got, _, err = validatorDB.LowestSignedSourceEpoch(ctx, p0)
 	require.NoError(t, err)
-	require.Equal(t, types.Epoch(99), got)
+	require.Equal(t, primitives.Epoch(99), got)
 	got, _, err = validatorDB.LowestSignedSourceEpoch(ctx, p1)
 	require.NoError(t, err)
-	require.Equal(t, types.Epoch(199), got)
+	require.Equal(t, primitives.Epoch(199), got)
 }
 
 func TestLowestSignedTargetEpoch_SaveRetrieveReplace(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	validatorDB, err := NewKVStore(ctx, t.TempDir(), &Config{})
 	require.NoError(t, err, "Failed to instantiate DB")
 	t.Cleanup(func() {
@@ -283,64 +310,62 @@ func TestLowestSignedTargetEpoch_SaveRetrieveReplace(t *testing.T) {
 	// Can save.
 	require.NoError(
 		t,
-		validatorDB.SaveAttestationForPubKey(ctx, p0, [32]byte{}, createAttestation(99, 100)),
+		validatorDB.SaveAttestationForPubKey(ctx, p0, []byte{}, createAttestation(99, 100)),
 	)
 	require.NoError(
 		t,
-		validatorDB.SaveAttestationForPubKey(ctx, p1, [32]byte{}, createAttestation(199, 200)),
+		validatorDB.SaveAttestationForPubKey(ctx, p1, []byte{}, createAttestation(199, 200)),
 	)
 	got, _, err := validatorDB.LowestSignedTargetEpoch(ctx, p0)
 	require.NoError(t, err)
-	require.Equal(t, types.Epoch(100), got)
+	require.Equal(t, primitives.Epoch(100), got)
 	got, _, err = validatorDB.LowestSignedTargetEpoch(ctx, p1)
 	require.NoError(t, err)
-	require.Equal(t, types.Epoch(200), got)
+	require.Equal(t, primitives.Epoch(200), got)
 
 	// Can replace.
 	require.NoError(
 		t,
-		validatorDB.SaveAttestationForPubKey(ctx, p0, [32]byte{}, createAttestation(98, 99)),
+		validatorDB.SaveAttestationForPubKey(ctx, p0, []byte{}, createAttestation(98, 99)),
 	)
 	require.NoError(
 		t,
-		validatorDB.SaveAttestationForPubKey(ctx, p1, [32]byte{}, createAttestation(198, 199)),
+		validatorDB.SaveAttestationForPubKey(ctx, p1, []byte{}, createAttestation(198, 199)),
 	)
 	got, _, err = validatorDB.LowestSignedTargetEpoch(ctx, p0)
 	require.NoError(t, err)
-	require.Equal(t, types.Epoch(99), got)
+	require.Equal(t, primitives.Epoch(99), got)
 	got, _, err = validatorDB.LowestSignedTargetEpoch(ctx, p1)
 	require.NoError(t, err)
-	require.Equal(t, types.Epoch(199), got)
+	require.Equal(t, primitives.Epoch(199), got)
 
 	// Can not replace.
 	require.NoError(
 		t,
-		validatorDB.SaveAttestationForPubKey(ctx, p0, [32]byte{}, createAttestation(99, 100)),
+		validatorDB.SaveAttestationForPubKey(ctx, p0, []byte{}, createAttestation(99, 100)),
 	)
 	require.NoError(
 		t,
-		validatorDB.SaveAttestationForPubKey(ctx, p1, [32]byte{}, createAttestation(199, 200)),
+		validatorDB.SaveAttestationForPubKey(ctx, p1, []byte{}, createAttestation(199, 200)),
 	)
 	got, _, err = validatorDB.LowestSignedTargetEpoch(ctx, p0)
 	require.NoError(t, err)
-	require.Equal(t, types.Epoch(99), got)
+	require.Equal(t, primitives.Epoch(99), got)
 	got, _, err = validatorDB.LowestSignedTargetEpoch(ctx, p1)
 	require.NoError(t, err)
-	require.Equal(t, types.Epoch(199), got)
+	require.Equal(t, primitives.Epoch(199), got)
 }
 
 func TestStore_SaveAttestationsForPubKey(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	numValidators := 1
 	pubKeys := make([][fieldparams.BLSPubkeyLength]byte, numValidators)
 	validatorDB := setupDB(t, pubKeys)
 	atts := make([]*ethpb.IndexedAttestation, 0)
-	signingRoots := make([][32]byte, 0)
-	for i := types.Epoch(1); i < 10; i++ {
+	signingRoots := make([][]byte, 0)
+	for i := primitives.Epoch(1); i < 10; i++ {
 		atts = append(atts, createAttestation(i-1, i))
-		var sr [32]byte
-		copy(sr[:], fmt.Sprintf("%d", i))
-		signingRoots = append(signingRoots, sr)
+		signingRoots = append(signingRoots, bytesutil.PadTo([]byte(fmt.Sprintf("%d", i)), fieldparams.RootLength))
 	}
 	err := validatorDB.SaveAttestationsForPubKey(
 		ctx,
@@ -361,7 +386,7 @@ func TestStore_SaveAttestationsForPubKey(t *testing.T) {
 		slashingKind, err := validatorDB.CheckSlashableAttestation(
 			ctx,
 			pubKeys[0],
-			[32]byte{},
+			[]byte{},
 			att,
 		)
 		require.NotNil(t, err)
@@ -371,7 +396,7 @@ func TestStore_SaveAttestationsForPubKey(t *testing.T) {
 
 func TestSaveAttestationForPubKey_BatchWrites_FullCapacity(t *testing.T) {
 	hook := logTest.NewGlobal()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	numValidators := attestationBatchCapacity
 	pubKeys := make([][fieldparams.BLSPubkeyLength]byte, numValidators)
@@ -380,15 +405,14 @@ func TestSaveAttestationForPubKey_BatchWrites_FullCapacity(t *testing.T) {
 	// For each public key, we attempt to save an attestation with signing root.
 	var wg sync.WaitGroup
 	for i, pubKey := range pubKeys {
-		wg.Add(1)
-		go func(j types.Epoch, pk [fieldparams.BLSPubkeyLength]byte, w *sync.WaitGroup) {
-			defer w.Done()
+		wg.Go(func() {
+			j := primitives.Epoch(i)
 			var signingRoot [32]byte
 			copy(signingRoot[:], fmt.Sprintf("%d", j))
 			att := createAttestation(j, j+1)
-			err := validatorDB.SaveAttestationForPubKey(ctx, pk, signingRoot, att)
+			err := validatorDB.SaveAttestationForPubKey(ctx, pubKey, signingRoot[:], att)
 			require.NoError(t, err)
-		}(types.Epoch(i), pubKey, &wg)
+		})
 	}
 	wg.Wait()
 
@@ -424,7 +448,7 @@ func TestSaveAttestationForPubKey_BatchWrites_FullCapacity(t *testing.T) {
 
 func TestSaveAttestationForPubKey_BatchWrites_LowCapacity_TimerReached(t *testing.T) {
 	hook := logTest.NewGlobal()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	// Number of validators equal to half the total capacity
 	// of batch attestation processing. This will allow us to
@@ -437,15 +461,14 @@ func TestSaveAttestationForPubKey_BatchWrites_LowCapacity_TimerReached(t *testin
 	// For each public key, we attempt to save an attestation with signing root.
 	var wg sync.WaitGroup
 	for i, pubKey := range pubKeys {
-		wg.Add(1)
-		go func(j types.Epoch, pk [fieldparams.BLSPubkeyLength]byte, w *sync.WaitGroup) {
-			defer w.Done()
+		wg.Go(func() {
+			j := primitives.Epoch(i)
 			var signingRoot [32]byte
 			copy(signingRoot[:], fmt.Sprintf("%d", j))
 			att := createAttestation(j, j+1)
-			err := validatorDB.SaveAttestationForPubKey(ctx, pk, signingRoot, att)
+			err := validatorDB.SaveAttestationForPubKey(ctx, pubKey, signingRoot[:], att)
 			require.NoError(t, err)
-		}(types.Epoch(i), pubKey, &wg)
+		})
 	}
 	wg.Wait()
 
@@ -479,16 +502,36 @@ func TestSaveAttestationForPubKey_BatchWrites_LowCapacity_TimerReached(t *testin
 	require.NoError(t, err)
 }
 
+func TestSaveAttestationForPubKey_SavedBeforeReturn(t *testing.T) {
+	// More saves than one batch holds, so some wait while an earlier batch is flushed.
+	pubKeys := make([][fieldparams.BLSPubkeyLength]byte, attestationBatchCapacity+100)
+	validatorDB := setupDB(t, pubKeys)
+
+	var wg sync.WaitGroup
+	for i, pubKey := range pubKeys {
+		wg.Go(func() {
+			target := primitives.Epoch(i + 1)
+			var signingRoot [32]byte
+			copy(signingRoot[:], fmt.Sprintf("%d", i))
+			assert.NoError(t, validatorDB.SaveAttestationForPubKey(t.Context(), pubKey, signingRoot[:], createAttestation(target-1, target)))
+			saved, err := validatorDB.SigningRootAtTargetEpoch(t.Context(), pubKey, target)
+			assert.NoError(t, err)
+			assert.Equal(t, signingRoot, bytesutil.ToBytes32(saved))
+		})
+	}
+	wg.Wait()
+}
+
 func BenchmarkStore_CheckSlashableAttestation_Surround_SafeAttestation_54kEpochs(b *testing.B) {
 	numValidators := 1
-	numEpochs := types.Epoch(54000)
+	numEpochs := primitives.Epoch(54000)
 	pubKeys := make([][fieldparams.BLSPubkeyLength]byte, numValidators)
 	benchCheckSurroundVote(b, pubKeys, numEpochs, false /* surround */)
 }
 
 func BenchmarkStore_CheckSurroundVote_Surround_Slashable_54kEpochs(b *testing.B) {
 	numValidators := 1
-	numEpochs := types.Epoch(54000)
+	numEpochs := primitives.Epoch(54000)
 	pubKeys := make([][fieldparams.BLSPubkeyLength]byte, numValidators)
 	benchCheckSurroundVote(b, pubKeys, numEpochs, true /* surround */)
 }
@@ -496,10 +539,10 @@ func BenchmarkStore_CheckSurroundVote_Surround_Slashable_54kEpochs(b *testing.B)
 func benchCheckSurroundVote(
 	b *testing.B,
 	pubKeys [][fieldparams.BLSPubkeyLength]byte,
-	numEpochs types.Epoch,
+	numEpochs primitives.Epoch,
 	shouldSurround bool,
 ) {
-	ctx := context.Background()
+	ctx := b.Context()
 	validatorDB, err := NewKVStore(ctx, filepath.Join(b.TempDir(), "benchsurroundvote"), &Config{
 		PubKeys: pubKeys,
 	})
@@ -521,7 +564,7 @@ func benchCheckSurroundVote(
 			if err != nil {
 				return err
 			}
-			for epoch := types.Epoch(1); epoch < numEpochs; epoch++ {
+			for epoch := primitives.Epoch(1); epoch < numEpochs; epoch++ {
 				att := createAttestation(epoch-1, epoch)
 				sourceEpoch := bytesutil.EpochToBytesBigEndian(att.Data.Source.Epoch)
 				targetEpoch := bytesutil.EpochToBytesBigEndian(att.Data.Target.Epoch)
@@ -541,10 +584,10 @@ func benchCheckSurroundVote(
 	} else {
 		surroundingVote = createAttestation(numEpochs+1, numEpochs+2)
 	}
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
+
+	for b.Loop() {
 		for _, pubKey := range pubKeys {
-			slashingKind, err := validatorDB.CheckSlashableAttestation(ctx, pubKey, [32]byte{}, surroundingVote)
+			slashingKind, err := validatorDB.CheckSlashableAttestation(ctx, pubKey, []byte{}, surroundingVote)
 			if shouldSurround {
 				require.NotNil(b, err)
 				assert.Equal(b, SurroundingVote, slashingKind)
@@ -555,24 +598,50 @@ func benchCheckSurroundVote(
 	}
 }
 
-func createAttestation(source, target types.Epoch) *ethpb.IndexedAttestation {
-	return &ethpb.IndexedAttestation{
+func BenchmarkStore_SaveAttestationForPubKey(b *testing.B) {
+	var wg sync.WaitGroup
+	ctx := b.Context()
+
+	// Create pubkeys
+	pubkeys := make([][fieldparams.BLSPubkeyLength]byte, 10)
+	for i := range pubkeys {
+		validatorKey, err := bls.RandKey()
+		require.NoError(b, err, "RandKey should not return an error")
+
+		copy(pubkeys[i][:], validatorKey.PublicKey().Marshal())
+	}
+
+	signingRoot := [32]byte{1}
+	attestation := &ethpb.IndexedAttestation{
 		Data: &ethpb.AttestationData{
 			Source: &ethpb.Checkpoint{
-				Epoch: source,
+				Epoch: 42,
 			},
 			Target: &ethpb.Checkpoint{
-				Epoch: target,
+				Epoch: 43,
 			},
 		},
 	}
-}
 
-func TestStore_flushAttestationRecords_InProgress(t *testing.T) {
-	s := &Store{}
-	s.batchedAttestationsFlushInProgress.Set()
+	validatorDB, err := NewKVStore(ctx, b.TempDir(), &Config{PubKeys: pubkeys})
+	require.NoError(b, err)
 
-	hook := logTest.NewGlobal()
-	s.flushAttestationRecords(context.Background(), nil)
-	assert.LogsContain(t, hook, "Attempted to flush attestation records when already in progress")
+	for b.Loop() {
+		b.StopTimer()
+		err := validatorDB.ClearDB()
+		require.NoError(b, err)
+
+		for _, pk := range pubkeys {
+			wg.Go(func() {
+				err := validatorDB.SaveAttestationForPubKey(ctx, pk, signingRoot[:], attestation)
+				require.NoError(b, err)
+			})
+		}
+
+		b.StartTimer()
+		wg.Wait()
+	}
+
+	err = validatorDB.Close()
+	require.NoError(b, err)
 }

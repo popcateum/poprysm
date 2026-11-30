@@ -1,10 +1,12 @@
+//go:build !fake_crypto
+
 package bls
 
 import (
 	"testing"
 
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls/common"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls/common"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
 )
 
 func TestDisallowZeroSecretKeys(t *testing.T) {

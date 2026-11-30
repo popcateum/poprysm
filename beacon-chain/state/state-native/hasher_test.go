@@ -1,25 +1,25 @@
 package state_native_test
 
 import (
-	"context"
 	"testing"
+	"time"
 
-	"github.com/prysmaticlabs/go-bitfield"
-	statenative "github.com/prysmaticlabs/prysm/v3/beacon-chain/state/state-native"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/blocks"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	enginev1 "github.com/prysmaticlabs/prysm/v3/proto/engine/v1"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
+	"github.com/OffchainLabs/go-bitfield"
+	statenative "github.com/OffchainLabs/prysm/v7/beacon-chain/state/state-native"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/blocks"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	enginev1 "github.com/OffchainLabs/prysm/v7/proto/engine/v1"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
 )
 
 func TestComputeFieldRootsWithHasher_Phase0(t *testing.T) {
 	beaconState, err := util.NewBeaconState(util.FillRootsNaturalOpt)
 	require.NoError(t, err)
-	require.NoError(t, beaconState.SetGenesisTime(123))
+	require.NoError(t, beaconState.SetGenesisTime(time.Unix(123, 0)))
 	require.NoError(t, beaconState.SetGenesisValidatorsRoot(genesisValidatorsRoot()))
 	require.NoError(t, beaconState.SetSlot(123))
 	require.NoError(t, beaconState.SetFork(fork()))
@@ -45,14 +45,14 @@ func TestComputeFieldRootsWithHasher_Phase0(t *testing.T) {
 
 	nativeState, ok := beaconState.(*statenative.BeaconState)
 	require.Equal(t, true, ok)
-	protoState, ok := nativeState.ToProtoUnsafe().(*ethpb.BeaconState)
+	container, ok := nativeState.ToContainerUnsafe().(*ethpb.BeaconState)
 	require.Equal(t, true, ok)
 
-	initState, err := statenative.InitializeFromProtoPhase0(protoState)
+	initState, err := statenative.New(container)
 	require.NoError(t, err)
 	s, ok := initState.(*statenative.BeaconState)
 	require.Equal(t, true, ok)
-	root, err := statenative.ComputeFieldRootsWithHasher(context.Background(), s)
+	root, err := statenative.ComputeFieldRootsWithHasher(t.Context(), s)
 	require.NoError(t, err)
 	expected := [][]byte{
 		{0x7b, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0},
@@ -83,7 +83,7 @@ func TestComputeFieldRootsWithHasher_Phase0(t *testing.T) {
 func TestComputeFieldRootsWithHasher_Altair(t *testing.T) {
 	beaconState, err := util.NewBeaconStateAltair(util.FillRootsNaturalOptAltair)
 	require.NoError(t, err)
-	require.NoError(t, beaconState.SetGenesisTime(123))
+	require.NoError(t, beaconState.SetGenesisTime(time.Unix(123, 0)))
 	require.NoError(t, beaconState.SetGenesisValidatorsRoot(genesisValidatorsRoot()))
 	require.NoError(t, beaconState.SetSlot(123))
 	require.NoError(t, beaconState.SetFork(fork()))
@@ -112,14 +112,14 @@ func TestComputeFieldRootsWithHasher_Altair(t *testing.T) {
 
 	nativeState, ok := beaconState.(*statenative.BeaconState)
 	require.Equal(t, true, ok)
-	protoState, ok := nativeState.ToProtoUnsafe().(*ethpb.BeaconStateAltair)
+	container, ok := nativeState.ToContainerUnsafe().(*ethpb.BeaconStateAltair)
 	require.Equal(t, true, ok)
-	initState, err := statenative.InitializeFromProtoAltair(protoState)
+	initState, err := statenative.New(container)
 	require.NoError(t, err)
 	s, ok := initState.(*statenative.BeaconState)
 	require.Equal(t, true, ok)
 
-	root, err := statenative.ComputeFieldRootsWithHasher(context.Background(), s)
+	root, err := statenative.ComputeFieldRootsWithHasher(t.Context(), s)
 	require.NoError(t, err)
 	expected := [][]byte{
 		{0x7b, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0},
@@ -153,7 +153,7 @@ func TestComputeFieldRootsWithHasher_Altair(t *testing.T) {
 func TestComputeFieldRootsWithHasher_Bellatrix(t *testing.T) {
 	beaconState, err := util.NewBeaconStateBellatrix(util.FillRootsNaturalOptBellatrix)
 	require.NoError(t, err)
-	require.NoError(t, beaconState.SetGenesisTime(123))
+	require.NoError(t, beaconState.SetGenesisTime(time.Unix(123, 0)))
 	require.NoError(t, beaconState.SetGenesisValidatorsRoot(genesisValidatorsRoot()))
 	require.NoError(t, beaconState.SetSlot(123))
 	require.NoError(t, beaconState.SetFork(fork()))
@@ -185,14 +185,14 @@ func TestComputeFieldRootsWithHasher_Bellatrix(t *testing.T) {
 
 	nativeState, ok := beaconState.(*statenative.BeaconState)
 	require.Equal(t, true, ok)
-	protoState, ok := nativeState.ToProtoUnsafe().(*ethpb.BeaconStateBellatrix)
+	container, ok := nativeState.ToContainerUnsafe().(*ethpb.BeaconStateBellatrix)
 	require.Equal(t, true, ok)
-	initState, err := statenative.InitializeFromProtoBellatrix(protoState)
+	initState, err := statenative.New(container)
 	require.NoError(t, err)
 	s, ok := initState.(*statenative.BeaconState)
 	require.Equal(t, true, ok)
 
-	root, err := statenative.ComputeFieldRootsWithHasher(context.Background(), s)
+	root, err := statenative.ComputeFieldRootsWithHasher(t.Context(), s)
 	require.NoError(t, err)
 	expected := [][]byte{
 		{0x7b, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0},
@@ -227,7 +227,7 @@ func TestComputeFieldRootsWithHasher_Bellatrix(t *testing.T) {
 func TestComputeFieldRootsWithHasher_Capella(t *testing.T) {
 	beaconState, err := util.NewBeaconStateCapella(util.FillRootsNaturalOptCapella)
 	require.NoError(t, err)
-	require.NoError(t, beaconState.SetGenesisTime(123))
+	require.NoError(t, beaconState.SetGenesisTime(time.Unix(123, 0)))
 	require.NoError(t, beaconState.SetGenesisValidatorsRoot(genesisValidatorsRoot()))
 	require.NoError(t, beaconState.SetSlot(123))
 	require.NoError(t, beaconState.SetFork(fork()))
@@ -256,20 +256,23 @@ func TestComputeFieldRootsWithHasher_Capella(t *testing.T) {
 	wrappedHeader, err := blocks.WrappedExecutionPayloadHeaderCapella(executionPayloadHeaderCapella())
 	require.NoError(t, err)
 	require.NoError(t, beaconState.SetLatestExecutionPayloadHeader(wrappedHeader))
-	require.NoError(t, beaconState.SetWithdrawalQueue([]*enginev1.Withdrawal{withdrawal()}))
 	require.NoError(t, beaconState.SetNextWithdrawalIndex(123))
-	require.NoError(t, beaconState.SetNextPartialWithdrawalValidatorIndex(123))
+	require.NoError(t, beaconState.SetNextWithdrawalValidatorIndex(123))
+	require.NoError(t, beaconState.AppendHistoricalSummaries(&ethpb.HistoricalSummary{
+		BlockSummaryRoot: bytesutil.PadTo([]byte("block summary root"), 32),
+		StateSummaryRoot: bytesutil.PadTo([]byte("state summary root"), 32),
+	}))
 
 	nativeState, ok := beaconState.(*statenative.BeaconState)
 	require.Equal(t, true, ok)
-	protoState, ok := nativeState.ToProtoUnsafe().(*ethpb.BeaconStateCapella)
+	container, ok := nativeState.ToContainerUnsafe().(*ethpb.BeaconStateCapella)
 	require.Equal(t, true, ok)
-	initState, err := statenative.InitializeFromProtoCapella(protoState)
+	initState, err := statenative.New(container)
 	require.NoError(t, err)
 	s, ok := initState.(*statenative.BeaconState)
 	require.Equal(t, true, ok)
 
-	root, err := statenative.ComputeFieldRootsWithHasher(context.Background(), s)
+	root, err := statenative.ComputeFieldRootsWithHasher(t.Context(), s)
 	require.NoError(t, err)
 	expected := [][]byte{
 		{0x7b, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0},
@@ -297,9 +300,9 @@ func TestComputeFieldRootsWithHasher_Capella(t *testing.T) {
 		{0x3d, 0xf3, 0x66, 0xd4, 0x12, 0x40, 0x3f, 0x28, 0xeb, 0xe4, 0x19, 0x59, 0xae, 0xab, 0x4d, 0xf3, 0x98, 0x88, 0x7f, 0x1e, 0x58, 0xa, 0x5d, 0xd4, 0xeb, 0xe5, 0x5d, 0x3d, 0x11, 0x70, 0x24, 0x76},
 		{0xd6, 0x4c, 0xb1, 0xac, 0x61, 0x7, 0x26, 0xbb, 0xd3, 0x27, 0x2a, 0xcd, 0xdd, 0x55, 0xf, 0x2b, 0x6a, 0xe8, 0x1, 0x31, 0x48, 0x66, 0x2f, 0x98, 0x7b, 0x6d, 0x27, 0x69, 0xd9, 0x40, 0xcc, 0x37},
 		{0x39, 0x29, 0x16, 0xe8, 0x5a, 0xd2, 0xb, 0xbb, 0x1f, 0xef, 0x6a, 0xe0, 0x2d, 0xa6, 0x6a, 0x46, 0x81, 0xba, 0xcf, 0x86, 0xfc, 0x16, 0x22, 0x2a, 0x9b, 0x72, 0x96, 0x71, 0x2b, 0xc7, 0x5b, 0x9d},
-		{0xf4, 0x45, 0x82, 0x69, 0xdb, 0xbf, 0x2e, 0x9, 0x52, 0xc0, 0xf9, 0xe8, 0x59, 0x17, 0xe0, 0xaf, 0x31, 0x80, 0x79, 0xf3, 0x1d, 0x9d, 0xce, 0xaa, 0xd8, 0x22, 0xc7, 0xeb, 0xf5, 0xd3, 0x85, 0x7e},
 		{0x7b, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0},
 		{0x7b, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0},
+		{0xa1, 0x4, 0x64, 0x31, 0x2a, 0xa, 0x49, 0x31, 0x1c, 0x1, 0x41, 0x17, 0xc0, 0x52, 0x52, 0xfa, 0x4c, 0xf4, 0x95, 0x4f, 0x5c, 0xb0, 0x5a, 0x40, 0xc1, 0x32, 0x39, 0xc3, 0x7c, 0xb7, 0x2c, 0x27},
 	}
 	assert.DeepEqual(t, expected, root)
 }
@@ -464,13 +467,5 @@ func executionPayloadHeaderCapella() *enginev1.ExecutionPayloadHeaderCapella {
 		BlockHash:        bh[:],
 		TransactionsRoot: tr[:],
 		WithdrawalsRoot:  wr[:],
-	}
-}
-
-func withdrawal() *enginev1.Withdrawal {
-	return &enginev1.Withdrawal{
-		WithdrawalIndex:  123,
-		ExecutionAddress: bytesutil.PadTo([]byte("address"), 20),
-		Amount:           123,
 	}
 }

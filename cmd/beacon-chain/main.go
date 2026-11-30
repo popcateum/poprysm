@@ -1,14 +1,15 @@
 package main
 
 import (
+	"fmt"
 	"os"
 
-	"github.com/prysmaticlabs/prysm/v3/cmd/beacon-chain/app"
-	"github.com/sirupsen/logrus"
+	"github.com/OffchainLabs/prysm/v7/cmd/beacon-chain/app"
 )
 
 func main() {
 	if err := app.Run(os.Args, false); err != nil {
-		logrus.WithField("prefix", "main").Error(err)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }

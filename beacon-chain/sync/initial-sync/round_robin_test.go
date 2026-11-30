@@ -2,22 +2,28 @@ package initialsync
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	mock "github.com/OffchainLabs/prysm/v7/beacon-chain/blockchain/testing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/das"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/db/filesystem"
+	dbtest "github.com/OffchainLabs/prysm/v7/beacon-chain/db/testing"
+	p2pt "github.com/OffchainLabs/prysm/v7/beacon-chain/p2p/testing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/startup"
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/blocks"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/interfaces"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/container/slice"
+	eth "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/runtime/version"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
 	"github.com/paulbellamy/ratecounter"
-	"github.com/prysmaticlabs/prysm/v3/async/abool"
-	mock "github.com/prysmaticlabs/prysm/v3/beacon-chain/blockchain/testing"
-	dbtest "github.com/prysmaticlabs/prysm/v3/beacon-chain/db/testing"
-	p2pt "github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/testing"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/blocks"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/interfaces"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/container/slice"
-	eth "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
 	logTest "github.com/sirupsen/logrus/hooks/test"
 )
 
@@ -29,9 +35,9 @@ func TestService_roundRobinSync(t *testing.T) {
 	}()
 	tests := []struct {
 		name                string
-		currentSlot         types.Slot
-		availableBlockSlots []types.Slot
-		expectedBlockSlots  []types.Slot
+		currentSlot         primitives.Slot
+		availableBlockSlots []primitives.Slot
+		expectedBlockSlots  []primitives.Slot
 		peers               []*peerData
 	}{
 		{
@@ -288,10 +294,12 @@ func TestService_roundRobinSync(t *testing.T) {
 			genesisRoot := cache.rootCache[0]
 			cache.RUnlock()
 
-			util.SaveBlock(t, context.Background(), beaconDB, util.NewBeaconBlock())
+			util.SaveBlock(t, t.Context(), beaconDB, util.NewBeaconBlock())
 
 			st, err := util.NewBeaconState()
 			require.NoError(t, err)
+			gt := time.Now()
+			vr := [32]byte{}
 			mc := &mock.ChainService{
 				State: st,
 				Root:  genesisRoot[:],
@@ -299,21 +307,29 @@ func TestService_roundRobinSync(t *testing.T) {
 				FinalizedCheckPoint: &eth.Checkpoint{
 					Epoch: 0,
 				},
-				Genesis:        time.Now(),
-				ValidatorsRoot: [32]byte{},
+				Genesis:        gt,
+				ValidatorsRoot: vr,
 			} // no-op mock
+			clock := startup.NewClock(gt, vr)
+			chainStarted := &atomic.Bool{}
+			chainStarted.Store(true)
 			s := &Service{
-				ctx:          context.Background(),
+				ctx:          t.Context(),
 				cfg:          &Config{Chain: mc, P2P: p, DB: beaconDB},
-				synced:       abool.New(),
-				chainStarted: abool.NewBool(true),
+				synced:       &atomic.Bool{},
+				chainStarted: chainStarted,
+				clock:        clock,
 			}
-			assert.NoError(t, s.roundRobinSync(makeGenesisTime(tt.currentSlot)))
+			s.genesisTime = makeGenesisTime(tt.currentSlot)
+			s.blobRetentionChecker = func(primitives.Slot) bool {
+				return true
+			}
+			assert.NoError(t, s.roundRobinSync())
 			if s.cfg.Chain.HeadSlot() < tt.currentSlot {
 				t.Errorf("Head slot (%d) is less than expected currentSlot (%d)", s.cfg.Chain.HeadSlot(), tt.currentSlot)
 			}
 			assert.Equal(t, true, len(tt.expectedBlockSlots) <= len(mc.BlocksReceived), "Processes wrong number of blocks")
-			var receivedBlockSlots []types.Slot
+			var receivedBlockSlots []primitives.Slot
 			for _, blk := range mc.BlocksReceived {
 				receivedBlockSlots = append(receivedBlockSlots, blk.Block().Slot())
 			}
@@ -330,10 +346,10 @@ func TestService_processBlock(t *testing.T) {
 	genesisBlk := util.NewBeaconBlock()
 	genesisBlkRoot, err := genesisBlk.Block.HashTreeRoot()
 	require.NoError(t, err)
-	util.SaveBlock(t, context.Background(), beaconDB, genesisBlk)
+	util.SaveBlock(t, t.Context(), beaconDB, genesisBlk)
 	st, err := util.NewBeaconState()
 	require.NoError(t, err)
-	s := NewService(context.Background(), &Config{
+	s := NewService(t.Context(), &Config{
 		P2P: p2pt.NewTestP2P(t),
 		DB:  beaconDB,
 		Chain: &mock.ChainService{
@@ -348,7 +364,7 @@ func TestService_processBlock(t *testing.T) {
 		},
 		StateNotifier: &mock.MockStateNotifier{},
 	})
-	ctx := context.Background()
+	ctx := t.Context()
 	genesis := makeGenesisTime(32)
 
 	t.Run("process duplicate block", func(t *testing.T) {
@@ -364,32 +380,38 @@ func TestService_processBlock(t *testing.T) {
 		// Process block normally.
 		wsb, err := blocks.NewSignedBeaconBlock(blk1)
 		require.NoError(t, err)
-		err = s.processBlock(ctx, genesis, wsb, func(
-			ctx context.Context, block interfaces.SignedBeaconBlock, blockRoot [32]byte) error {
-			assert.NoError(t, s.cfg.Chain.ReceiveBlock(ctx, block, blockRoot))
+		rowsb, err := blocks.NewROBlock(wsb)
+		require.NoError(t, err)
+		err = s.processBlock(ctx, genesis, blocks.BlockWithROSidecars{Block: rowsb}, func(
+			ctx context.Context, block interfaces.ReadOnlySignedBeaconBlock, blockRoot [32]byte, _ das.AvailabilityChecker) error {
+			assert.NoError(t, s.cfg.Chain.ReceiveBlock(ctx, block, blockRoot, nil))
 			return nil
-		})
+		}, nil)
 		assert.NoError(t, err)
 
 		// Duplicate processing should trigger error.
 		wsb, err = blocks.NewSignedBeaconBlock(blk1)
 		require.NoError(t, err)
-		err = s.processBlock(ctx, genesis, wsb, func(
-			ctx context.Context, block interfaces.SignedBeaconBlock, blockRoot [32]byte) error {
+		rowsb, err = blocks.NewROBlock(wsb)
+		require.NoError(t, err)
+		err = s.processBlock(ctx, genesis, blocks.BlockWithROSidecars{Block: rowsb}, func(
+			ctx context.Context, block interfaces.ReadOnlySignedBeaconBlock, blockRoot [32]byte, _ das.AvailabilityChecker) error {
 			return nil
-		})
+		}, nil)
 		assert.ErrorContains(t, errBlockAlreadyProcessed.Error(), err)
 
 		// Continue normal processing, should proceed w/o errors.
 		wsb, err = blocks.NewSignedBeaconBlock(blk2)
 		require.NoError(t, err)
-		err = s.processBlock(ctx, genesis, wsb, func(
-			ctx context.Context, block interfaces.SignedBeaconBlock, blockRoot [32]byte) error {
-			assert.NoError(t, s.cfg.Chain.ReceiveBlock(ctx, block, blockRoot))
+		rowsb, err = blocks.NewROBlock(wsb)
+		require.NoError(t, err)
+		err = s.processBlock(ctx, genesis, blocks.BlockWithROSidecars{Block: rowsb}, func(
+			ctx context.Context, block interfaces.ReadOnlySignedBeaconBlock, blockRoot [32]byte, _ das.AvailabilityChecker) error {
+			assert.NoError(t, s.cfg.Chain.ReceiveBlock(ctx, block, blockRoot, nil))
 			return nil
-		})
+		}, nil)
 		assert.NoError(t, err)
-		assert.Equal(t, types.Slot(2), s.cfg.Chain.HeadSlot(), "Unexpected head slot")
+		assert.Equal(t, primitives.Slot(2), s.cfg.Chain.HeadSlot(), "Unexpected head slot")
 	})
 }
 
@@ -398,10 +420,10 @@ func TestService_processBlockBatch(t *testing.T) {
 	genesisBlk := util.NewBeaconBlock()
 	genesisBlkRoot, err := genesisBlk.Block.HashTreeRoot()
 	require.NoError(t, err)
-	util.SaveBlock(t, context.Background(), beaconDB, genesisBlk)
+	util.SaveBlock(t, t.Context(), beaconDB, genesisBlk)
 	st, err := util.NewBeaconState()
 	require.NoError(t, err)
-	s := NewService(context.Background(), &Config{
+	s := NewService(t.Context(), &Config{
 		P2P: p2pt.NewTestP2P(t),
 		DB:  beaconDB,
 		Chain: &mock.ChainService{
@@ -414,57 +436,65 @@ func TestService_processBlockBatch(t *testing.T) {
 		},
 		StateNotifier: &mock.MockStateNotifier{},
 	})
-	ctx := context.Background()
+	ctx := t.Context()
 	genesis := makeGenesisTime(32)
+	s.genesisTime = genesis
 
 	t.Run("process non-linear batch", func(t *testing.T) {
-		var batch []interfaces.SignedBeaconBlock
+		var batch []blocks.BlockWithROSidecars
 		currBlockRoot := genesisBlkRoot
-		for i := types.Slot(1); i < 10; i++ {
+		for i := primitives.Slot(1); i < 10; i++ {
 			parentRoot := currBlockRoot
 			blk1 := util.NewBeaconBlock()
 			blk1.Block.Slot = i
 			blk1.Block.ParentRoot = parentRoot[:]
 			blk1Root, err := blk1.Block.HashTreeRoot()
 			require.NoError(t, err)
-			util.SaveBlock(t, context.Background(), beaconDB, blk1)
+			util.SaveBlock(t, t.Context(), beaconDB, blk1)
 			wsb, err := blocks.NewSignedBeaconBlock(blk1)
 			require.NoError(t, err)
-			batch = append(batch, wsb)
+			rowsb, err := blocks.NewROBlock(wsb)
+			require.NoError(t, err)
+			batch = append(batch, blocks.BlockWithROSidecars{Block: rowsb})
 			currBlockRoot = blk1Root
 		}
 
-		var batch2 []interfaces.SignedBeaconBlock
-		for i := types.Slot(10); i < 20; i++ {
+		var batch2 []blocks.BlockWithROSidecars
+		for i := primitives.Slot(10); i < 20; i++ {
 			parentRoot := currBlockRoot
 			blk1 := util.NewBeaconBlock()
 			blk1.Block.Slot = i
 			blk1.Block.ParentRoot = parentRoot[:]
 			blk1Root, err := blk1.Block.HashTreeRoot()
 			require.NoError(t, err)
-			util.SaveBlock(t, context.Background(), beaconDB, blk1)
+			util.SaveBlock(t, t.Context(), beaconDB, blk1)
 			wsb, err := blocks.NewSignedBeaconBlock(blk1)
 			require.NoError(t, err)
-			batch2 = append(batch2, wsb)
+			rowsb, err := blocks.NewROBlock(wsb)
+			require.NoError(t, err)
+			batch2 = append(batch2, blocks.BlockWithROSidecars{Block: rowsb})
 			currBlockRoot = blk1Root
 		}
 
-		// Process block normally.
-		err = s.processBatchedBlocks(ctx, genesis, batch, func(
-			ctx context.Context, blks []interfaces.SignedBeaconBlock, blockRoots [][32]byte) error {
-			assert.NoError(t, s.cfg.Chain.ReceiveBlockBatch(ctx, blks, blockRoots))
+		cbnormal := func(ctx context.Context, blks []blocks.ROBlock, _ []interfaces.ROSignedExecutionPayloadEnvelope, avs das.AvailabilityChecker) error {
+			assert.NoError(t, s.cfg.Chain.ReceiveBlockBatch(ctx, blks, nil, avs))
 			return nil
-		})
+		}
+		// Process block normally.
+		count, err := s.processBatchedBlocks(ctx, batch, nil, cbnormal)
 		assert.NoError(t, err)
+		require.Equal(t, uint64(len(batch)), count)
+
+		cbnil := func(ctx context.Context, blocks []blocks.ROBlock, _ []interfaces.ROSignedExecutionPayloadEnvelope, _ das.AvailabilityChecker) error {
+			return nil
+		}
 
 		// Duplicate processing should trigger error.
-		err = s.processBatchedBlocks(ctx, genesis, batch, func(
-			ctx context.Context, blocks []interfaces.SignedBeaconBlock, blockRoots [][32]byte) error {
-			return nil
-		})
+		count, err = s.processBatchedBlocks(ctx, batch, nil, cbnil)
 		assert.ErrorContains(t, "block is already processed", err)
+		require.Equal(t, uint64(0), count)
 
-		var badBatch2 []interfaces.SignedBeaconBlock
+		var badBatch2 []blocks.BlockWithROSidecars
 		for i, b := range batch2 {
 			// create a non-linear batch
 			if i%3 == 0 && i != 0 {
@@ -474,25 +504,85 @@ func TestService_processBlockBatch(t *testing.T) {
 		}
 
 		// Bad batch should fail because it is non linear
-		err = s.processBatchedBlocks(ctx, genesis, badBatch2, func(
-			ctx context.Context, blks []interfaces.SignedBeaconBlock, blockRoots [][32]byte) error {
-			return nil
-		})
+		count, err = s.processBatchedBlocks(ctx, badBatch2, nil, cbnil)
 		expectedSubErr := "expected linear block list"
 		assert.ErrorContains(t, expectedSubErr, err)
+		require.Equal(t, uint64(0), count)
 
 		// Continue normal processing, should proceed w/o errors.
-		err = s.processBatchedBlocks(ctx, genesis, batch2, func(
-			ctx context.Context, blks []interfaces.SignedBeaconBlock, blockRoots [][32]byte) error {
-			assert.NoError(t, s.cfg.Chain.ReceiveBlockBatch(ctx, blks, blockRoots))
-			return nil
-		})
+		count, err = s.processBatchedBlocks(ctx, batch2, nil, cbnormal)
 		assert.NoError(t, err)
-		assert.Equal(t, types.Slot(19), s.cfg.Chain.HeadSlot(), "Unexpected head slot")
+		assert.Equal(t, primitives.Slot(19), s.cfg.Chain.HeadSlot(), "Unexpected head slot")
+		require.Equal(t, uint64(len(batch2)), count)
 	})
 }
 
+func TestService_processBatchedBlocksReturnsFilteredCount(t *testing.T) {
+	beaconDB := dbtest.SetupDB(t)
+	genesisBlk := util.NewBeaconBlock()
+	genesisBlkRoot, err := genesisBlk.Block.HashTreeRoot()
+	require.NoError(t, err)
+	util.SaveBlock(t, t.Context(), beaconDB, genesisBlk)
+	st, err := util.NewBeaconState()
+	require.NoError(t, err)
+	s := NewService(t.Context(), &Config{
+		P2P: p2pt.NewTestP2P(t),
+		DB:  beaconDB,
+		Chain: &mock.ChainService{
+			State: st,
+			Root:  genesisBlkRoot[:],
+			DB:    beaconDB,
+			FinalizedCheckPoint: &eth.Checkpoint{
+				Epoch: 0,
+			},
+		},
+		StateNotifier: &mock.MockStateNotifier{},
+	})
+	s.genesisTime = makeGenesisTime(32)
+	ctx := t.Context()
+
+	// Build a linear chain of 9 blocks (slots 1–9).
+	var allBlocks []blocks.BlockWithROSidecars
+	currRoot := genesisBlkRoot
+	for i := primitives.Slot(1); i <= 9; i++ {
+		blk := util.NewBeaconBlock()
+		blk.Block.Slot = i
+		blk.Block.ParentRoot = currRoot[:]
+		root, err := blk.Block.HashTreeRoot()
+		require.NoError(t, err)
+		util.SaveBlock(t, ctx, beaconDB, blk)
+		wsb, err := blocks.NewSignedBeaconBlock(blk)
+		require.NoError(t, err)
+		rob, err := blocks.NewROBlock(wsb)
+		require.NoError(t, err)
+		allBlocks = append(allBlocks, blocks.BlockWithROSidecars{Block: rob})
+		currRoot = root
+	}
+
+	// Process slots 1–5 so they are in the DB and head advances to slot 5.
+	cb := func(ctx context.Context, blks []blocks.ROBlock, _ []interfaces.ROSignedExecutionPayloadEnvelope, avs das.AvailabilityChecker) error {
+		return s.cfg.Chain.ReceiveBlockBatch(ctx, blks, nil, avs)
+	}
+	count, err := s.processBatchedBlocks(ctx, allBlocks[:5], nil, cb)
+	require.NoError(t, err)
+	require.Equal(t, uint64(5), count)
+	require.Equal(t, primitives.Slot(5), s.cfg.Chain.HeadSlot())
+
+	// Now process the full batch (slots 1–9). Slots 1–5 are already processed,
+	// so only slots 6–9 should be counted.
+	count, err = s.processBatchedBlocks(ctx, allBlocks, nil, cb)
+	require.NoError(t, err)
+	require.Equal(t, uint64(4), count, "count should reflect only unprocessed blocks, not the entire batch")
+}
+
 func TestService_blockProviderScoring(t *testing.T) {
+	// Use a slot much longer than the test, so the current slot does not change while the test runs.
+	// The exact value does not matter.
+	params.SetupTestConfigCleanup(t)
+	cfg := params.BeaconConfig().Copy()
+	cfg.SlotDurationMilliseconds = uint64((24 * time.Hour).Milliseconds())
+	params.OverrideBeaconConfig(cfg)
+
 	currentPeriod := blockLimiterPeriod
 	blockLimiterPeriod = 1 * time.Second
 	defer func() {
@@ -506,13 +596,13 @@ func TestService_blockProviderScoring(t *testing.T) {
 	peerData := []*peerData{
 		{
 			// The slowest peer, only a single block in couple of epochs.
-			blocks:         []types.Slot{1, 65, 129},
+			blocks:         []primitives.Slot{1, 65, 129},
 			finalizedEpoch: 5,
 			headSlot:       160,
 		},
 		{
 			// A relatively slow peer, still should perform better than the slowest peer.
-			blocks:         append([]types.Slot{1, 2, 3, 4, 65, 66, 67, 68, 129, 130}, makeSequence(131, 160)...),
+			blocks:         append([]primitives.Slot{1, 2, 3, 4, 65, 66, 67, 68, 129, 130}, makeSequence(131, 160)...),
 			finalizedEpoch: 5,
 			headSlot:       160,
 		},
@@ -532,11 +622,13 @@ func TestService_blockProviderScoring(t *testing.T) {
 	genesisRoot := cache.rootCache[0]
 	cache.RUnlock()
 
-	util.SaveBlock(t, context.Background(), beaconDB, util.NewBeaconBlock())
+	util.SaveBlock(t, t.Context(), beaconDB, util.NewBeaconBlock())
 
 	st, err := util.NewBeaconState()
 	require.NoError(t, err)
 	require.NoError(t, err)
+	gt := time.Now()
+	vr := [32]byte{}
 	mc := &mock.ChainService{
 		State: st,
 		Root:  genesisRoot[:],
@@ -545,29 +637,34 @@ func TestService_blockProviderScoring(t *testing.T) {
 			Epoch: 0,
 			Root:  make([]byte, 32),
 		},
-		Genesis:        time.Now(),
-		ValidatorsRoot: [32]byte{},
+		Genesis:        gt,
+		ValidatorsRoot: vr,
 	} // no-op mock
+	clock := startup.NewClock(gt, vr)
+	chainStarted := &atomic.Bool{}
+	chainStarted.Store(true)
 	s := &Service{
-		ctx:          context.Background(),
+		ctx:          t.Context(),
 		cfg:          &Config{Chain: mc, P2P: p, DB: beaconDB},
-		synced:       abool.New(),
-		chainStarted: abool.NewBool(true),
+		synced:       &atomic.Bool{},
+		chainStarted: chainStarted,
+		clock:        clock,
 	}
 	scorer := s.cfg.P2P.Peers().Scorers().BlockProviderScorer()
 	expectedBlockSlots := makeSequence(1, 160)
-	currentSlot := types.Slot(160)
+	currentSlot := primitives.Slot(160)
 
 	assert.Equal(t, scorer.MaxScore(), scorer.Score(peer1))
 	assert.Equal(t, scorer.MaxScore(), scorer.Score(peer2))
 	assert.Equal(t, scorer.MaxScore(), scorer.Score(peer3))
 
-	assert.NoError(t, s.roundRobinSync(makeGenesisTime(currentSlot)))
+	s.genesisTime = makeGenesisTime(currentSlot)
+	assert.NoError(t, s.roundRobinSync())
 	if s.cfg.Chain.HeadSlot() < currentSlot {
 		t.Errorf("Head slot (%d) is less than expected currentSlot (%d)", s.cfg.Chain.HeadSlot(), currentSlot)
 	}
 	assert.Equal(t, true, len(expectedBlockSlots) <= len(mc.BlocksReceived), "Processes wrong number of blocks")
-	var receivedBlockSlots []types.Slot
+	var receivedBlockSlots []primitives.Slot
 	for _, blk := range mc.BlocksReceived {
 		receivedBlockSlots = append(receivedBlockSlots, blk.Block().Slot())
 	}
@@ -597,10 +694,13 @@ func TestService_syncToFinalizedEpoch(t *testing.T) {
 	genesisRoot := cache.rootCache[0]
 	cache.RUnlock()
 
-	util.SaveBlock(t, context.Background(), beaconDB, util.NewBeaconBlock())
+	util.SaveBlock(t, t.Context(), beaconDB, util.NewBeaconBlock())
 
 	st, err := util.NewBeaconState()
 	require.NoError(t, err)
+	gt := time.Now()
+	vr := [32]byte{}
+	clock := startup.NewClock(gt, vr)
 	mc := &mock.ChainService{
 		State: st,
 		Root:  genesisRoot[:],
@@ -609,18 +709,21 @@ func TestService_syncToFinalizedEpoch(t *testing.T) {
 			Epoch: 0,
 			Root:  make([]byte, 32),
 		},
-		Genesis:        time.Now(),
-		ValidatorsRoot: [32]byte{},
+		Genesis:        gt,
+		ValidatorsRoot: vr,
 	}
+	chainStarted := &atomic.Bool{}
+	chainStarted.Store(true)
 	s := &Service{
-		ctx:          context.Background(),
+		ctx:          t.Context(),
 		cfg:          &Config{Chain: mc, P2P: p, DB: beaconDB},
-		synced:       abool.New(),
-		chainStarted: abool.NewBool(true),
+		synced:       &atomic.Bool{},
+		chainStarted: chainStarted,
 		counter:      ratecounter.NewRateCounter(counterSeconds * time.Second),
+		clock:        clock,
 	}
 	expectedBlockSlots := makeSequence(1, 191)
-	currentSlot := types.Slot(191)
+	currentSlot := primitives.Slot(191)
 
 	// Sync to finalized epoch.
 	hook := logTest.NewGlobal()
@@ -630,12 +733,13 @@ func TestService_syncToFinalizedEpoch(t *testing.T) {
 		headSlot:       195,
 	}, p.Peers())
 	genesis := makeGenesisTime(currentSlot)
-	assert.NoError(t, s.syncToFinalizedEpoch(context.Background(), genesis))
+	s.genesisTime = genesis
+	assert.NoError(t, s.syncToFinalizedEpoch(t.Context()))
 	if s.cfg.Chain.HeadSlot() < currentSlot {
 		t.Errorf("Head slot (%d) is less than expected currentSlot (%d)", s.cfg.Chain.HeadSlot(), currentSlot)
 	}
 	assert.Equal(t, true, len(expectedBlockSlots) <= len(mc.BlocksReceived), "Processes wrong number of blocks")
-	var receivedBlockSlots []types.Slot
+	var receivedBlockSlots []primitives.Slot
 	for _, blk := range mc.BlocksReceived {
 		receivedBlockSlots = append(receivedBlockSlots, blk.Block().Slot())
 	}
@@ -647,6 +751,351 @@ func TestService_syncToFinalizedEpoch(t *testing.T) {
 
 	// Try to re-sync, should be exited immediately (node is already synced to finalized epoch).
 	hook.Reset()
-	assert.NoError(t, s.syncToFinalizedEpoch(context.Background(), genesis))
+	s.genesisTime = genesis
+	assert.NoError(t, s.syncToFinalizedEpoch(t.Context()))
 	assert.LogsContain(t, hook, "Already synced to finalized epoch")
+}
+
+func TestService_ValidUnprocessed(t *testing.T) {
+	beaconDB := dbtest.SetupDB(t)
+	genesisBlk := util.NewBeaconBlock()
+	genesisBlkRoot, err := genesisBlk.Block.HashTreeRoot()
+	require.NoError(t, err)
+	util.SaveBlock(t, t.Context(), beaconDB, genesisBlk)
+
+	var batch []blocks.BlockWithROSidecars
+	currBlockRoot := genesisBlkRoot
+	for i := primitives.Slot(1); i < 10; i++ {
+		parentRoot := currBlockRoot
+		blk1 := util.NewBeaconBlock()
+		blk1.Block.Slot = i
+		blk1.Block.ParentRoot = parentRoot[:]
+		blk1Root, err := blk1.Block.HashTreeRoot()
+		require.NoError(t, err)
+		util.SaveBlock(t, t.Context(), beaconDB, blk1)
+		wsb, err := blocks.NewSignedBeaconBlock(blk1)
+		require.NoError(t, err)
+		rowsb, err := blocks.NewROBlock(wsb)
+		require.NoError(t, err)
+		batch = append(batch, blocks.BlockWithROSidecars{Block: rowsb})
+		currBlockRoot = blk1Root
+	}
+
+	notProcessed := func(_ context.Context, _ interfaces.ROSignedExecutionPayloadEnvelope) bool { return false }
+	retBlocks, _, err := validUnprocessed(t.Context(), batch, nil, 2, func(ctx context.Context, block blocks.ROBlock) bool {
+		// Ignore first 2 blocks in the batch.
+		return block.Block().Slot() <= 2
+	}, notProcessed)
+	require.NoError(t, err)
+
+	// Ensure that the unprocessed batch is returned correctly.
+	assert.Equal(t, len(retBlocks), len(batch)-2)
+
+	t.Run("gloas: ancestor envelope dropped with the imported origin", func(t *testing.T) {
+		parentHash, ancestorRoot := [32]byte{0x0a}, [32]byte{0x02}
+		origin := makeGloasBlock(t, 32, ancestorRoot, parentHash)
+		// The origin's payload was withheld, so b1's bid parent hash is the ancestor's payload hash.
+		b1 := makeGloasBlock(t, 33, origin.Root(), parentHash)
+		envAncestor := makeEnvelopeForRoot(t, 31, ancestorRoot, parentHash, [32]byte{})
+		envB1 := makeEnvelopeForRoot(t, 33, b1.Root(), [32]byte{0x0b}, parentHash)
+		isProcessed := func(_ context.Context, b blocks.ROBlock) bool { return b.Root() == origin.Root() }
+
+		remaining, got, err := validUnprocessed(t.Context(), []blocks.BlockWithROSidecars{{Block: origin}, {Block: b1}},
+			[]interfaces.ROSignedExecutionPayloadEnvelope{envAncestor, envB1}, origin.Block().Slot(), isProcessed, notProcessed)
+		require.NoError(t, err)
+		require.Equal(t, 1, len(remaining))
+		require.Equal(t, b1.Root(), remaining[0].Block.Root())
+		require.Equal(t, 1, len(got))
+		env, err := got[0].Envelope()
+		require.NoError(t, err)
+		require.Equal(t, b1.Root(), env.BeaconBlockRoot())
+	})
+}
+
+func TestEnvelopesForBlocks(t *testing.T) {
+	ctx := t.Context()
+	notProcessed := func(context.Context, interfaces.ROSignedExecutionPayloadEnvelope) bool { return false }
+
+	parentHash := [32]byte{0x0a}
+	b1OwnHash := [32]byte{0x0b}
+	ancestorRoot := [32]byte{0x02}
+	originRoot := makeGloasBlock(t, 32, ancestorRoot, parentHash).Root()
+
+	// b1 is the first unprocessed block; its parent's payload was not revealed, so its bid
+	// parent hash points at the last revealed ancestor's payload.
+	b1 := makeGloasBlock(t, 33, originRoot, parentHash)
+	bwb := []blocks.BlockWithROSidecars{{Block: b1}}
+
+	envAncestor := makeEnvelopeForRoot(t, 31, ancestorRoot, parentHash, [32]byte{})
+	envParent := makeEnvelopeForRoot(t, 32, originRoot, parentHash, [32]byte{})
+	envB1 := makeEnvelopeForRoot(t, 33, b1.Root(), b1OwnHash, parentHash)
+
+	t.Run("keep parent envelope needed by the first unprocessed block", func(t *testing.T) {
+		got := envelopesForBlocks(ctx, bwb, []interfaces.ROSignedExecutionPayloadEnvelope{envParent, envB1}, notProcessed)
+		require.Equal(t, 2, len(got))
+		env, err := got[0].Envelope()
+		require.NoError(t, err)
+		require.Equal(t, originRoot, env.BeaconBlockRoot())
+	})
+
+	t.Run("return no envelopes when only an ancestor envelope is available", func(t *testing.T) {
+		got := envelopesForBlocks(ctx, bwb, []interfaces.ROSignedExecutionPayloadEnvelope{envAncestor}, notProcessed)
+		require.Equal(t, 0, len(got))
+	})
+
+	t.Run("skip already processed payload envelope", func(t *testing.T) {
+		processed := func(context.Context, interfaces.ROSignedExecutionPayloadEnvelope) bool { return true }
+		got := envelopesForBlocks(ctx, bwb, []interfaces.ROSignedExecutionPayloadEnvelope{envB1}, processed)
+		require.Equal(t, 0, len(got))
+	})
+}
+
+func TestService_PropcessFetchedDataRegSync(t *testing.T) {
+	ctx := t.Context()
+
+	// Create a data columns storage.
+	dir := t.TempDir()
+	dataColumnStorage, err := filesystem.NewDataColumnStorage(ctx, filesystem.WithDataColumnBasePath(dir))
+	require.NoError(t, err)
+
+	// Create Fulu blocks.
+	fuluBlock1 := util.NewBeaconBlockFulu()
+	signedFuluBlock1, err := blocks.NewSignedBeaconBlock(fuluBlock1)
+	require.NoError(t, err)
+	roFuluBlock1, err := blocks.NewROBlock(signedFuluBlock1)
+	require.NoError(t, err)
+	block1Root := roFuluBlock1.Root()
+
+	fuluBlock2 := util.NewBeaconBlockFulu()
+	fuluBlock2.Block.Body.BlobKzgCommitments = [][]byte{make([]byte, fieldparams.KzgCommitmentSize)} // Dummy commitment.
+	fuluBlock2.Block.Slot = 1
+	fuluBlock2.Block.ParentRoot = block1Root[:]
+	signedFuluBlock2, err := blocks.NewSignedBeaconBlock(fuluBlock2)
+	require.NoError(t, err)
+
+	roFuluBlock2, err := blocks.NewROBlock(signedFuluBlock2)
+	require.NoError(t, err)
+	block2Root := roFuluBlock2.Root()
+	parentRoot2 := roFuluBlock2.Block().ParentRoot()
+	bodyRoot2, err := roFuluBlock2.Block().Body().HashTreeRoot()
+	require.NoError(t, err)
+
+	// Create a mock chain service.
+	const validatorCount = uint64(64)
+	state, _ := util.DeterministicGenesisState(t, validatorCount)
+	chain := &mock.ChainService{
+		FinalizedCheckPoint: &eth.Checkpoint{},
+		DB:                  dbtest.SetupDB(t),
+		State:               state,
+		Root:                block1Root[:],
+	}
+
+	// Create a new service instance.
+	service := &Service{
+		cfg: &Config{
+			Chain:             chain,
+			DataColumnStorage: dataColumnStorage,
+		},
+		counter: ratecounter.NewRateCounter(counterSeconds * time.Second),
+	}
+
+	// Save the parent block in the database.
+	err = chain.DB.SaveBlock(ctx, roFuluBlock1)
+	require.NoError(t, err)
+
+	// Create data column sidecars.
+	const count = uint64(3)
+	params := make([]util.DataColumnParam, 0, count)
+	for i := range count {
+		param := util.DataColumnParam{Index: i, BodyRoot: bodyRoot2[:], ParentRoot: parentRoot2[:], Slot: roFuluBlock2.Block().Slot()}
+		params = append(params, param)
+	}
+	_, verifiedRoDataColumnSidecars := util.CreateTestVerifiedRoDataColumnSidecars(t, params)
+
+	blocksWithSidecars := []blocks.BlockWithROSidecars{
+		{Block: roFuluBlock2, Columns: verifiedRoDataColumnSidecars},
+	}
+
+	data := &blocksQueueFetchedData{
+		bwb: blocksWithSidecars,
+	}
+
+	actual, err := service.processFetchedDataRegSync(ctx, data)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), actual)
+
+	// Check block and data column sidecars were saved correctly.
+	require.Equal(t, true, chain.DB.HasBlock(ctx, block2Root))
+
+	summary := dataColumnStorage.Summary(block2Root)
+	for i := range count {
+		require.Equal(t, true, summary.HasIndex(i))
+	}
+}
+
+func TestService_processBlocksWithDataColumns(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("no blocks", func(t *testing.T) {
+		fuluBlock := util.NewBeaconBlockFulu()
+
+		signedFuluBlock, err := blocks.NewSignedBeaconBlock(fuluBlock)
+		require.NoError(t, err)
+		roFuluBlock, err := blocks.NewROBlock(signedFuluBlock)
+		require.NoError(t, err)
+
+		service := new(Service)
+		err = service.processBlocksWithDataColumns(ctx, nil, nil, nil, roFuluBlock)
+		require.NoError(t, err)
+	})
+
+	t.Run("nominal", func(t *testing.T) {
+		fuluBlock := util.NewBeaconBlockFulu()
+		fuluBlock.Block.Body.BlobKzgCommitments = [][]byte{make([]byte, fieldparams.KzgCommitmentSize)} // Dummy commitment.
+		signedFuluBlock, err := blocks.NewSignedBeaconBlock(fuluBlock)
+		require.NoError(t, err)
+		roFuluBlock, err := blocks.NewROBlock(signedFuluBlock)
+		require.NoError(t, err)
+		bodyRoot, err := roFuluBlock.Block().Body().HashTreeRoot()
+		require.NoError(t, err)
+
+		// Create data column sidecars.
+		const count = uint64(3)
+		params := make([]util.DataColumnParam, 0, count)
+		for i := range count {
+			param := util.DataColumnParam{Index: i, BodyRoot: bodyRoot[:]}
+			params = append(params, param)
+		}
+		_, verifiedRoDataColumnSidecars := util.CreateTestVerifiedRoDataColumnSidecars(t, params)
+
+		blocksWithSidecars := []blocks.BlockWithROSidecars{
+			{Block: roFuluBlock, Columns: verifiedRoDataColumnSidecars},
+		}
+
+		// Create a data columns storage.
+		dir := t.TempDir()
+		dataColumnStorage, err := filesystem.NewDataColumnStorage(ctx, filesystem.WithDataColumnBasePath(dir))
+		require.NoError(t, err)
+
+		// Create a service.
+		service := &Service{
+			cfg: &Config{
+				P2P:               p2pt.NewTestP2P(t),
+				DataColumnStorage: dataColumnStorage,
+			},
+			counter: ratecounter.NewRateCounter(counterSeconds * time.Second),
+		}
+
+		receiverFunc := func(ctx context.Context, blks []blocks.ROBlock, _ []interfaces.ROSignedExecutionPayloadEnvelope, avs das.AvailabilityChecker) error {
+			require.Equal(t, 1, len(blks))
+			return nil
+		}
+
+		err = service.processBlocksWithDataColumns(ctx, blocksWithSidecars, nil, receiverFunc, roFuluBlock)
+		require.NoError(t, err)
+
+		// Verify that the data columns were saved correctly.
+		summary := dataColumnStorage.Summary(roFuluBlock.Root())
+		for i := range count {
+			require.Equal(t, true, summary.HasIndex(i))
+		}
+	})
+}
+
+type originColumnsChain struct {
+	*mock.ChainService
+	onEnvelope func(interfaces.ROSignedExecutionPayloadEnvelope)
+	onBatch    func([]blocks.ROBlock, []interfaces.ROSignedExecutionPayloadEnvelope)
+}
+
+func (c *originColumnsChain) ReceiveExecutionPayloadEnvelope(ctx context.Context, e interfaces.ROSignedExecutionPayloadEnvelope) error {
+	c.onEnvelope(e)
+	return c.ChainService.ReceiveExecutionPayloadEnvelope(ctx, e)
+}
+
+func (c *originColumnsChain) ReceiveBlockBatch(ctx context.Context, blks []blocks.ROBlock, envs []interfaces.ROSignedExecutionPayloadEnvelope, avs das.AvailabilityChecker) error {
+	c.onBatch(blks, envs)
+	return c.ChainService.ReceiveBlockBatch(ctx, blks, envs, avs)
+}
+
+func TestService_ProcessFetchedData(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	params.SetGenesisFork(t, params.BeaconConfig().Copy(), version.Gloas)
+
+	for _, mode := range []string{"regular", "batch"} {
+		t.Run(mode+" sync saves carried origin columns before processing", func(t *testing.T) {
+			ctx := t.Context()
+			storage := filesystem.NewEphemeralDataColumnStorage(t)
+			beaconDB := dbtest.SetupDB(t)
+			const originSlot = primitives.Slot(32)
+			originHash, ancestorHash := [32]byte{0x91}, [32]byte{0x90}
+			originProto := util.NewBeaconBlockGloas()
+			originProto.Block.Slot = originSlot
+			bid := originProto.Block.Body.SignedExecutionPayloadBid.Message
+			bid.ParentBlockHash, bid.BlockHash = ancestorHash[:], originHash[:]
+			bid.BlobKzgCommitments = [][]byte{make([]byte, fieldparams.KzgCommitmentSize)}
+			originSigned, err := blocks.NewSignedBeaconBlock(originProto)
+			require.NoError(t, err)
+			origin, err := blocks.NewROBlock(originSigned)
+			require.NoError(t, err)
+			originRoot := origin.Root()
+			child := makeGloasBlock(t, originSlot+1, originRoot, originHash)
+			envelope := makeEnvelopeForRoot(t, originSlot, originRoot, originHash, ancestorHash)
+			require.NoError(t, beaconDB.SaveBlock(ctx, origin))
+			column, err := blocks.NewRODataColumnGloas(&eth.DataColumnSidecarGloas{
+				Column: [][]byte{make([]byte, 2048)}, KzgProofs: [][]byte{make([]byte, fieldparams.KzgCommitmentSize)},
+				Slot: originSlot, BeaconBlockRoot: originRoot[:],
+			})
+			require.NoError(t, err)
+			st, err := util.NewBeaconStateGloas()
+			require.NoError(t, err)
+			require.NoError(t, st.SetSlot(originSlot))
+			chain := &originColumnsChain{ChainService: &mock.ChainService{
+				FinalizedCheckPoint: &eth.Checkpoint{}, DB: beaconDB, State: st, Root: originRoot[:],
+			}}
+			received := false
+			assertStored := func() {
+				stored, err := storage.Get(originRoot, nil)
+				require.NoError(t, err)
+				require.Equal(t, 1, len(stored))
+				require.Equal(t, true, stored[0].IsGloas())
+				require.Equal(t, originRoot, stored[0].BlockRoot())
+			}
+			chain.onEnvelope = func(e interfaces.ROSignedExecutionPayloadEnvelope) {
+				require.Equal(t, 0, len(chain.BlocksReceived))
+				require.DeepEqual(t, envelope.Proto(), e.Proto())
+				assertStored()
+				received = true
+			}
+			chain.onBatch = func(blks []blocks.ROBlock, envs []interfaces.ROSignedExecutionPayloadEnvelope) {
+				require.Equal(t, 1, len(blks))
+				require.Equal(t, child.Root(), blks[0].Root())
+				require.Equal(t, 1, len(envs))
+				require.DeepEqual(t, envelope.Proto(), envs[0].Proto())
+				assertStored()
+				received = true
+			}
+			service := &Service{
+				cfg:         &Config{Chain: chain, DB: beaconDB, P2P: p2pt.NewTestP2P(t), DataColumnStorage: storage},
+				genesisTime: makeGenesisTime(originSlot * 2),
+				counter:     ratecounter.NewRateCounter(counterSeconds * time.Second),
+			}
+			data := &blocksQueueFetchedData{
+				bwb:           []blocks.BlockWithROSidecars{{Block: origin}, {Block: child}},
+				envelopes:     []interfaces.ROSignedExecutionPayloadEnvelope{envelope},
+				columnsToSave: []blocks.VerifiedRODataColumn{blocks.NewVerifiedRODataColumn(column)},
+			}
+			require.Equal(t, uint64(0), storage.Summary(originRoot).Count())
+			if mode == "regular" {
+				processed, err := service.processFetchedDataRegSync(ctx, data)
+				require.NoError(t, err)
+				require.Equal(t, uint64(1), processed)
+			} else {
+				service.processFetchedData(ctx, data)
+			}
+			require.Equal(t, true, received)
+			require.Equal(t, 1, len(chain.BlocksReceived))
+			require.Equal(t, child.Block().Slot(), chain.BlocksReceived[0].Block().Slot())
+		})
+	}
 }

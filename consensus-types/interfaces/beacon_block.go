@@ -1,29 +1,28 @@
 package interfaces
 
 import (
-	ssz "github.com/prysmaticlabs/fastssz"
-	field_params "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	enginev1 "github.com/prysmaticlabs/prysm/v3/proto/engine/v1"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	validatorpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1/validator-client"
+	"github.com/OffchainLabs/methodical-ssz/ssz"
+	field_params "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	enginev1 "github.com/OffchainLabs/prysm/v7/proto/engine/v1"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	validatorpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1/validator-client"
+	"github.com/pkg/errors"
 	"google.golang.org/protobuf/proto"
 )
 
-// SignedBeaconBlock is an interface describing the method set of
+var ErrIncompatibleFork = errors.New("Can't convert to fork-specific interface")
+
+// ReadOnlySignedBeaconBlock is an interface describing the method set of
 // a signed beacon block.
-type SignedBeaconBlock interface {
-	Block() BeaconBlock
+type ReadOnlySignedBeaconBlock interface {
+	Block() ReadOnlyBeaconBlock
 	Signature() [field_params.BLSSignatureLength]byte
 	IsNil() bool
 	Copy() (SignedBeaconBlock, error)
 	Proto() (proto.Message, error)
 	PbGenericBlock() (*ethpb.GenericSignedBeaconBlock, error)
-	PbPhase0Block() (*ethpb.SignedBeaconBlock, error)
-	PbAltairBlock() (*ethpb.SignedBeaconBlockAltair, error)
-	ToBlinded() (SignedBeaconBlock, error)
-	PbBellatrixBlock() (*ethpb.SignedBeaconBlockBellatrix, error)
-	PbBlindedBellatrixBlock() (*ethpb.SignedBlindedBeaconBlockBellatrix, error)
+	ToBlinded() (ReadOnlySignedBeaconBlock, error)
 	ssz.Marshaler
 	ssz.Unmarshaler
 	Version() int
@@ -31,14 +30,14 @@ type SignedBeaconBlock interface {
 	Header() (*ethpb.SignedBeaconBlockHeader, error)
 }
 
-// BeaconBlock describes an interface which states the methods
+// ReadOnlyBeaconBlock describes an interface which states the methods
 // employed by an object that is a beacon block.
-type BeaconBlock interface {
-	Slot() types.Slot
-	ProposerIndex() types.ValidatorIndex
+type ReadOnlyBeaconBlock interface {
+	Slot() primitives.Slot
+	ProposerIndex() primitives.ValidatorIndex
 	ParentRoot() [field_params.RootLength]byte
 	StateRoot() [field_params.RootLength]byte
-	Body() BeaconBlockBody
+	Body() ReadOnlyBeaconBlockBody
 	IsNil() bool
 	IsBlinded() bool
 	HashTreeRoot() ([field_params.RootLength]byte, error)
@@ -50,15 +49,16 @@ type BeaconBlock interface {
 	AsSignRequestObject() (validatorpb.SignRequestObject, error)
 }
 
-// BeaconBlockBody describes the method set employed by an object
+// ReadOnlyBeaconBlockBody describes the method set employed by an object
 // that is a beacon block body.
-type BeaconBlockBody interface {
+type ReadOnlyBeaconBlockBody interface {
+	Version() int
 	RandaoReveal() [field_params.BLSSignatureLength]byte
 	Eth1Data() *ethpb.Eth1Data
 	Graffiti() [field_params.RootLength]byte
 	ProposerSlashings() []*ethpb.ProposerSlashing
-	AttesterSlashings() []*ethpb.AttesterSlashing
-	Attestations() []*ethpb.Attestation
+	AttesterSlashings() []ethpb.AttSlashing
+	Attestations() []ethpb.Att
 	Deposits() []*ethpb.Deposit
 	VoluntaryExits() []*ethpb.SignedVoluntaryExit
 	SyncAggregate() (*ethpb.SyncAggregate, error)
@@ -66,6 +66,39 @@ type BeaconBlockBody interface {
 	HashTreeRoot() ([field_params.RootLength]byte, error)
 	Proto() (proto.Message, error)
 	Execution() (ExecutionData, error)
+	BLSToExecutionChanges() ([]*ethpb.SignedBLSToExecutionChange, error)
+	BlobKzgCommitments() ([][]byte, error)
+	ExecutionRequests() (*enginev1.ExecutionRequests, error)
+	PayloadAttestations() ([]*ethpb.PayloadAttestation, error)
+	SignedExecutionPayloadBid() (ROSignedExecutionPayloadBid, error)
+	ExecutionPayloadBid() (ROExecutionPayloadBid, error)
+	ParentExecutionRequests() (*enginev1.ExecutionRequestsGloas, error)
+}
+
+type SignedBeaconBlock interface {
+	ReadOnlySignedBeaconBlock
+	SetExecution(ExecutionData) error
+	SetBLSToExecutionChanges([]*ethpb.SignedBLSToExecutionChange) error
+	SetBlobKzgCommitments(c [][]byte) error
+	SetSyncAggregate(*ethpb.SyncAggregate) error
+	SetVoluntaryExits([]*ethpb.SignedVoluntaryExit)
+	SetDeposits([]*ethpb.Deposit)
+	SetAttestations([]ethpb.Att) error
+	SetAttesterSlashings([]ethpb.AttSlashing) error
+	SetProposerSlashings([]*ethpb.ProposerSlashing)
+	SetGraffiti([]byte)
+	SetEth1Data(*ethpb.Eth1Data)
+	SetRandaoReveal([]byte)
+	SetStateRoot([]byte)
+	SetParentRoot([]byte)
+	SetProposerIndex(idx primitives.ValidatorIndex)
+	SetSlot(slot primitives.Slot)
+	SetSignature(sig []byte)
+	SetExecutionRequests(er *enginev1.ExecutionRequests) error
+	SetPayloadAttestations(pa []*ethpb.PayloadAttestation) error
+	SetSignedExecutionPayloadBid(bid ROSignedExecutionPayloadBid) error
+	SetParentExecutionRequests(r *enginev1.ExecutionRequestsGloas) error
+	Unblind(e ExecutionData) error
 }
 
 // ExecutionData represents execution layer information that is contained
@@ -75,6 +108,7 @@ type ExecutionData interface {
 	ssz.Unmarshaler
 	ssz.HashRoot
 	IsNil() bool
+	IsBlinded() bool
 	Proto() proto.Message
 	ParentHash() []byte
 	FeeRecipient() []byte
@@ -88,7 +122,12 @@ type ExecutionData interface {
 	Timestamp() uint64
 	ExtraData() []byte
 	BaseFeePerGas() []byte
+	BlobGasUsed() (uint64, error)
+	ExcessBlobGas() (uint64, error)
 	BlockHash() []byte
 	Transactions() ([][]byte, error)
+	TransactionsRoot() ([]byte, error)
 	Withdrawals() ([]*enginev1.Withdrawal, error)
+	WithdrawalsRoot() ([]byte, error)
+	BlockAccessList() ([]byte, error)
 }

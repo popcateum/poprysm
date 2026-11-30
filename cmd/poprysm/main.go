@@ -7,14 +7,14 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/prysmaticlabs/prysm/v3/cmd"
-	beacon "github.com/prysmaticlabs/prysm/v3/cmd/beacon-chain/app"
-	bflags "github.com/prysmaticlabs/prysm/v3/cmd/beacon-chain/flags"
-	validator "github.com/prysmaticlabs/prysm/v3/cmd/validator/app"
-	vflags "github.com/prysmaticlabs/prysm/v3/cmd/validator/flags"
-	"github.com/prysmaticlabs/prysm/v3/config/features"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/runtime/version"
+	"github.com/OffchainLabs/prysm/v7/cmd"
+	beacon "github.com/OffchainLabs/prysm/v7/cmd/beacon-chain/app"
+	bflags "github.com/OffchainLabs/prysm/v7/cmd/beacon-chain/flags"
+	validator "github.com/OffchainLabs/prysm/v7/cmd/validator/app"
+	vflags "github.com/OffchainLabs/prysm/v7/cmd/validator/flags"
+	"github.com/OffchainLabs/prysm/v7/config/features"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/runtime/version"
 	"github.com/urfave/cli/v2"
 )
 
@@ -58,7 +58,7 @@ func run(args []string) error {
 		return err
 	}
 	features.Mainnet.Usage = "Use the built-in Popcateum mainnet configuration (default)."
-	for _, f := range []*cli.BoolFlag{features.PraterTestnet, features.RopstenTestnet, features.SepoliaTestnet} {
+	for _, f := range []*cli.BoolFlag{features.HoodiTestnet, features.HoleskyTestnet, features.SepoliaTestnet} {
 		f.Hidden = true
 	}
 	cmd.DataDirFlag.Value = filepath.Join(root, role)
@@ -68,7 +68,7 @@ func run(args []string) error {
 		vflags.WalletDirFlag.Value = filepath.Join(root, "wallet")
 		vflags.BackupDirFlag.Value = root
 		vflags.BeaconRPCProviderFlag.Value = "127.0.0.1:34000"
-		vflags.BeaconRPCGatewayProviderFlag.Value = "127.0.0.1:33500"
+		vflags.BeaconRESTApiProviderFlag.Value = "http://127.0.0.1:33500"
 		vflags.MonitoringPortFlag.Value = 35051
 		return validator.Run(argv, true)
 	}
@@ -83,13 +83,15 @@ func run(args []string) error {
 	cmd.BootstrapNode.Value = cli.NewStringSlice(network.BootstrapNodes...)
 	cmd.P2PUDPPort.Value = 32000
 	cmd.P2PTCPPort.Value = 33000
+	cmd.P2PQUICPort.Value = 33000
+	cmd.P2PMaxPeers.Value = 100
 	bflags.ExecutionEngineEndpoint.Value = "http://127.0.0.1:9551"
 	bflags.DepositContractFlag.Value = cfg.DepositContractAddress
 	bflags.ContractDeploymentBlock.Value = int(network.ContractDeploymentBlock)
 	bflags.RPCPort.Value = 34000
-	bflags.GRPCGatewayPort.Value = 33500
+	bflags.HTTPServerPort.Value = 33500
 	bflags.MonitoringPortFlag.Value = 35050
-	bflags.MinSyncPeers.Value = 0
+	bflags.MinSyncPeers.Value = 1
 	bflags.MinPeersPerSubnet.Value = 0
 	return beacon.Run(argv, true)
 }

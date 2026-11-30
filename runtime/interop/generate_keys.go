@@ -5,12 +5,11 @@ import (
 	"math/big"
 	"sync"
 
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-
+	"github.com/OffchainLabs/prysm/v7/async"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls"
+	"github.com/OffchainLabs/prysm/v7/crypto/hash"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
 	"github.com/pkg/errors"
-	"github.com/prysmaticlabs/prysm/v3/async"
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls"
-	"github.com/prysmaticlabs/prysm/v3/crypto/hash"
 )
 
 const (
@@ -28,7 +27,7 @@ func DeterministicallyGenerateKeys(startIndex, numKeys uint64) ([]bls.SecretKey,
 		publics []bls.PublicKey
 	}
 	// lint:ignore uintcast -- this is safe because we can reasonably expect that the number of keys is less than max int64.
-	results, err := async.Scatter(int(numKeys), func(offset int, entries int, _ *sync.RWMutex) (interface{}, error) {
+	results, err := async.Scatter(int(numKeys), func(offset int, entries int, _ *sync.RWMutex) (any, error) {
 		secs, pubs, err := deterministicallyGenerateKeys(uint64(offset)+startIndex, uint64(entries))
 		return &keys{secrets: secs, publics: pubs}, err
 	})
@@ -54,9 +53,7 @@ func deterministicallyGenerateKeys(startIndex, numKeys uint64) ([]bls.SecretKey,
 		binary.LittleEndian.PutUint32(enc, uint32(i))
 		h := hash.Hash(enc)
 		// Reverse byte order to big endian for use with big ints.
-		b := bytesutil.ReverseByteOrder(h[:])
-		num := new(big.Int)
-		num = num.SetBytes(b)
+		num := bytesutil.LittleEndianBytesToBigInt(h[:])
 		order := new(big.Int)
 		var ok bool
 		order, ok = order.SetString(bls.CurveOrder, 10)

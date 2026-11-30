@@ -3,99 +3,132 @@ package state_native
 import (
 	"testing"
 
-	nativetypes "github.com/prysmaticlabs/prysm/v3/beacon-chain/state/state-native/types"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/state/stateutil"
-	enginev1 "github.com/prysmaticlabs/prysm/v3/proto/engine/v1"
-	"github.com/prysmaticlabs/prysm/v3/runtime/version"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state/state-native/types"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	eth "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/runtime/version"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
 )
 
-func TestSetWithdrawalQueue(t *testing.T) {
-	t.Run("ok", func(t *testing.T) {
-		oldQ := []*enginev1.Withdrawal{
-			{
-				WithdrawalIndex:  0,
-				ExecutionAddress: []byte("address1"),
-				Amount:           1,
-				ValidatorIndex:   2,
-			},
-			{
-				WithdrawalIndex:  1,
-				ExecutionAddress: []byte("address2"),
-				Amount:           2,
-				ValidatorIndex:   3,
-			},
-		}
-		newQ := []*enginev1.Withdrawal{
-			{
-				WithdrawalIndex:  2,
-				ExecutionAddress: []byte("address3"),
-				Amount:           3,
-				ValidatorIndex:   4,
-			},
-			{
-				WithdrawalIndex:  3,
-				ExecutionAddress: []byte("address4"),
-				Amount:           4,
-				ValidatorIndex:   5,
-			},
-		}
-		s := BeaconState{
-			version:               version.Capella,
-			withdrawalQueue:       oldQ,
-			sharedFieldReferences: map[nativetypes.FieldIndex]*stateutil.Reference{nativetypes.WithdrawalQueue: stateutil.NewRef(1)},
-			dirtyFields:           map[nativetypes.FieldIndex]bool{},
-			rebuildTrie:           map[nativetypes.FieldIndex]bool{},
-		}
-		err := s.SetWithdrawalQueue(newQ)
-		require.NoError(t, err)
-		assert.DeepEqual(t, newQ, s.withdrawalQueue)
-	})
-	t.Run("version before Capella not supported", func(t *testing.T) {
-		s := BeaconState{version: version.Bellatrix}
-		err := s.SetWithdrawalQueue([]*enginev1.Withdrawal{})
-		assert.ErrorContains(t, "SetWithdrawalQueue is not supported", err)
-	})
+func TestSetNextWithdrawalIndex(t *testing.T) {
+	s := BeaconState{
+		version:             version.Capella,
+		nextWithdrawalIndex: 3,
+		dirtyFields:         make(map[types.FieldIndex]bool),
+	}
+	require.NoError(t, s.SetNextWithdrawalIndex(5))
+	require.Equal(t, uint64(5), s.nextWithdrawalIndex)
+	require.Equal(t, true, s.dirtyFields[types.NextWithdrawalIndex])
 }
 
-func TestAppendWithdrawal(t *testing.T) {
-	t.Run("ok", func(t *testing.T) {
-		oldWithdrawal1 := &enginev1.Withdrawal{
-			WithdrawalIndex:  0,
-			ExecutionAddress: []byte("address1"),
-			Amount:           1,
-			ValidatorIndex:   2,
-		}
-		oldWithdrawal2 := &enginev1.Withdrawal{
-			WithdrawalIndex:  1,
-			ExecutionAddress: []byte("address2"),
-			Amount:           2,
-			ValidatorIndex:   3,
-		}
-		q := []*enginev1.Withdrawal{oldWithdrawal1, oldWithdrawal2}
-		s := BeaconState{
-			version:               version.Capella,
-			withdrawalQueue:       q,
-			sharedFieldReferences: map[nativetypes.FieldIndex]*stateutil.Reference{nativetypes.WithdrawalQueue: stateutil.NewRef(1)},
-			dirtyFields:           map[nativetypes.FieldIndex]bool{},
-			dirtyIndices:          map[nativetypes.FieldIndex][]uint64{},
-			rebuildTrie:           map[nativetypes.FieldIndex]bool{},
-		}
-		newWithdrawal := &enginev1.Withdrawal{
-			WithdrawalIndex:  2,
-			ExecutionAddress: []byte("address3"),
-			Amount:           3,
-			ValidatorIndex:   4,
-		}
-		err := s.AppendWithdrawal(newWithdrawal)
-		require.NoError(t, err)
-		expectedQ := []*enginev1.Withdrawal{oldWithdrawal1, oldWithdrawal2, newWithdrawal}
-		assert.DeepEqual(t, expectedQ, s.withdrawalQueue)
+func TestSetNextWithdrawalValidatorIndex(t *testing.T) {
+	s := BeaconState{
+		version:                      version.Capella,
+		nextWithdrawalValidatorIndex: 3,
+		dirtyFields:                  make(map[types.FieldIndex]bool),
+	}
+	require.NoError(t, s.SetNextWithdrawalValidatorIndex(5))
+	require.Equal(t, primitives.ValidatorIndex(5), s.nextWithdrawalValidatorIndex)
+	require.Equal(t, true, s.dirtyFields[types.NextWithdrawalValidatorIndex])
+}
+
+func TestSetNextWithdrawalIndex_Deneb(t *testing.T) {
+	s := BeaconState{
+		version:             version.Deneb,
+		nextWithdrawalIndex: 3,
+		dirtyFields:         make(map[types.FieldIndex]bool),
+	}
+	require.NoError(t, s.SetNextWithdrawalIndex(5))
+	require.Equal(t, uint64(5), s.nextWithdrawalIndex)
+	require.Equal(t, true, s.dirtyFields[types.NextWithdrawalIndex])
+}
+
+func TestSetNextWithdrawalValidatorIndex_Deneb(t *testing.T) {
+	s := BeaconState{
+		version:                      version.Deneb,
+		nextWithdrawalValidatorIndex: 3,
+		dirtyFields:                  make(map[types.FieldIndex]bool),
+	}
+	require.NoError(t, s.SetNextWithdrawalValidatorIndex(5))
+	require.Equal(t, primitives.ValidatorIndex(5), s.nextWithdrawalValidatorIndex)
+	require.Equal(t, true, s.dirtyFields[types.NextWithdrawalValidatorIndex])
+}
+
+func TestDequeuePendingWithdrawals(t *testing.T) {
+	s, err := New(&eth.BeaconStateElectra{
+		PendingPartialWithdrawals: []*eth.PendingPartialWithdrawal{
+			{},
+			{},
+			{},
+		},
 	})
-	t.Run("version before Capella not supported", func(t *testing.T) {
-		s := BeaconState{version: version.Bellatrix}
-		err := s.AppendWithdrawal(&enginev1.Withdrawal{})
-		assert.ErrorContains(t, "AppendWithdrawal is not supported", err)
+	require.NoError(t, err)
+
+	// 2 of 3 should be OK
+	num, err := s.NumPendingPartialWithdrawals()
+	require.NoError(t, err)
+	require.Equal(t, uint64(3), num)
+	s2 := s.Copy()
+	require.NoError(t, s.DequeuePendingPartialWithdrawals(2))
+	num, err = s.NumPendingPartialWithdrawals()
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), num)
+	num, err = s2.NumPendingPartialWithdrawals()
+	require.NoError(t, err)
+	require.Equal(t, uint64(3), num)
+
+	// 2 of 1 exceeds the limit and an error should be returned
+	require.ErrorContains(t, "cannot dequeue more withdrawals than are in the queue", s.DequeuePendingPartialWithdrawals(2))
+
+	// Removing all pending partial withdrawals should be OK.
+	num, err = s.NumPendingPartialWithdrawals()
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), num)
+	require.NoError(t, s.DequeuePendingPartialWithdrawals(1))
+	num, err = s.Copy().NumPendingPartialWithdrawals()
+	require.NoError(t, err)
+	require.Equal(t, uint64(0), num)
+
+	s, err = New(&eth.BeaconStateDeneb{})
+	require.NoError(t, err)
+
+	require.ErrorContains(t, "is not supported", s.DequeuePendingPartialWithdrawals(0))
+}
+
+func TestAppendPendingWithdrawals(t *testing.T) {
+	s, err := New(&eth.BeaconStateElectra{
+		PendingPartialWithdrawals: []*eth.PendingPartialWithdrawal{
+			{},
+			{},
+			{},
+		},
 	})
+	require.NoError(t, err)
+	num, err := s.NumPendingPartialWithdrawals()
+	require.NoError(t, err)
+	require.Equal(t, uint64(3), num)
+	require.NoError(t, s.AppendPendingPartialWithdrawal(&eth.PendingPartialWithdrawal{}))
+	num, err = s.NumPendingPartialWithdrawals()
+	require.NoError(t, err)
+	require.Equal(t, uint64(4), num)
+
+	require.NoError(t, s.AppendPendingPartialWithdrawal(&eth.PendingPartialWithdrawal{Index: 1}))
+	s2 := s.Copy()
+	require.NoError(t, s2.AppendPendingPartialWithdrawal(&eth.PendingPartialWithdrawal{Index: 3}))
+	require.NoError(t, s.AppendPendingPartialWithdrawal(&eth.PendingPartialWithdrawal{Index: 2}))
+	w, err := s.PendingPartialWithdrawals()
+	require.NoError(t, err)
+	require.Equal(t, primitives.ValidatorIndex(1), w[4].Index)
+	require.Equal(t, primitives.ValidatorIndex(2), w[5].Index)
+	w, err = s2.PendingPartialWithdrawals()
+	require.NoError(t, err)
+	require.Equal(t, primitives.ValidatorIndex(1), w[4].Index)
+	require.Equal(t, primitives.ValidatorIndex(3), w[5].Index)
+
+	require.ErrorContains(t, "cannot append nil pending partial withdrawal", s.AppendPendingPartialWithdrawal(nil))
+
+	s, err = New(&eth.BeaconStateDeneb{})
+	require.NoError(t, err)
+
+	require.ErrorContains(t, "is not supported", s.AppendPendingPartialWithdrawal(nil))
 }

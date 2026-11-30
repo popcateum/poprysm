@@ -2,6 +2,7 @@ package eth1
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,11 +11,14 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/bazelbuild/rules_go/go/tools/bazel"
+	"github.com/OffchainLabs/prysm/v7/build/bazel"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/io/file"
+	"github.com/OffchainLabs/prysm/v7/runtime/interop"
+	"github.com/OffchainLabs/prysm/v7/testing/endtoend/helpers"
+	e2e "github.com/OffchainLabs/prysm/v7/testing/endtoend/params"
+	e2etypes "github.com/OffchainLabs/prysm/v7/testing/endtoend/types"
 	"github.com/pkg/errors"
-	"github.com/prysmaticlabs/prysm/v3/testing/endtoend/helpers"
-	e2e "github.com/prysmaticlabs/prysm/v3/testing/endtoend/params"
-	e2etypes "github.com/prysmaticlabs/prysm/v3/testing/endtoend/types"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -52,12 +56,28 @@ func (node *Node) Start(ctx context.Context) error {
 		}
 	}
 
-	initCmd := exec.CommandContext(
-		ctx,
-		binaryPath,
-		"init",
-		fmt.Sprintf("--datadir=%s", eth1Path),
-		binaryPath[:strings.LastIndex(binaryPath, "/")]+"/genesis.json") // #nosec G204 -- Safe
+	if err := file.MkdirAll(eth1Path); err != nil {
+		return err
+	}
+	gethJsonPath := path.Join(eth1Path, "genesis.json")
+
+	gen := interop.GethTestnetGenesis(e2e.TestParams.Eth1GenesisTime, params.BeaconConfig())
+	b, err := json.Marshal(gen)
+	if err != nil {
+		return err
+	}
+
+	if err := file.WriteFile(gethJsonPath, b); err != nil {
+		return err
+	}
+	copyPath := path.Join(e2e.TestParams.LogPath, "eth1-genesis.json")
+	if err := file.WriteFile(copyPath, b); err != nil {
+		return err
+	}
+
+	// Disable PCSC smartcard lookup; geth can hang in go-libpcsclite when
+	// pcscd is unavailable in e2e sandboxes.
+	initCmd := exec.CommandContext(ctx, binaryPath, "--pcscdpath=", "init", fmt.Sprintf("--datadir=%s", eth1Path), gethJsonPath) // #nosec G204 -- Safe
 	initFile, err := helpers.DeleteAndCreateFile(e2e.TestParams.LogPath, "eth1-init_"+strconv.Itoa(node.index)+".log")
 	if err != nil {
 		return err
@@ -71,6 +91,8 @@ func (node *Node) Start(ctx context.Context) error {
 	}
 
 	args := []string{
+		"--pcscdpath=", // keep PCSC disabled after init for the running geth node
+		"--nat=none",   // disable nat traversal in e2e, it is failure prone and not needed
 		fmt.Sprintf("--datadir=%s", eth1Path),
 		fmt.Sprintf("--http.port=%d", e2e.TestParams.Ports.Eth1RPCPort+node.index),
 		fmt.Sprintf("--ws.port=%d", e2e.TestParams.Ports.Eth1WSPort+node.index),
@@ -84,6 +106,9 @@ func (node *Node) Start(ctx context.Context) error {
 		"--http.corsdomain=\"*\"",
 		"--http.vhosts=\"*\"",
 		"--rpc.allow-unprotected-txs",
+		// Deposit txs price 1000 gwei * large deposit gas limit > geth's default
+		// 1 ETH rpc fee cap, so disable the cap to let them through over RPC.
+		"--rpc.txfeecap=0",
 		"--ws",
 		"--ws.api=net,eth,engine",
 		"--ws.addr=127.0.0.1",
@@ -91,28 +116,48 @@ func (node *Node) Start(ctx context.Context) error {
 		"--ipcdisable",
 		"--verbosity=4",
 		"--syncmode=full",
+		fmt.Sprintf("--miner.gaslimit=%d", params.BeaconConfig().DefaultBuilderGasLimit),
 		fmt.Sprintf("--txpool.locals=%s", EthAddress),
 	}
-	runCmd := exec.CommandContext(ctx, binaryPath, args...) // #nosec G204 -- Safe
-	file, err := os.Create(path.Join(e2e.TestParams.LogPath, "eth1_"+strconv.Itoa(node.index)+".log"))
-	if err != nil {
-		return err
-	}
-	runCmd.Stderr = file
-	log.Infof("Starting eth1 node %d with flags: %s", node.index, strings.Join(args[2:], " "))
 
-	if err = runCmd.Start(); err != nil {
-		return fmt.Errorf("failed to start eth1 chain: %w", err)
+	// give the miner start a couple of tries, since the p2p networking check is flaky
+	var retryErr error
+	for retries := range 3 {
+		retryErr = nil
+		log.Infof("Starting eth1 node %d, attempt %d with flags: %s", node.index, retries, strings.Join(args[2:], " "))
+		runCmd := exec.CommandContext(ctx, binaryPath, args...) // #nosec G204 -- Safe
+		errLog, err := os.Create(path.Join(e2e.TestParams.LogPath, "eth1_"+strconv.Itoa(node.index)+".log"))
+		if err != nil {
+			return err
+		}
+		runCmd.Stderr = errLog
+		if err = runCmd.Start(); err != nil {
+			return fmt.Errorf("failed to start eth1 chain: %w", err)
+		}
+		// TODO: the log is not very descriptive but it's always the first log where the chain has
+		// - a peer
+		// - http server started
+		// - genesis synced
+		if err = helpers.WaitForTextInFile(errLog, "Node revalidated"); err != nil {
+			kerr := runCmd.Process.Kill()
+			if kerr != nil {
+				log.WithError(kerr).Error("Error sending kill to failed node command process")
+			}
+			retryErr = fmt.Errorf("the first node revalidated log not found, this means the eth1 chain had issues starting: %w", err)
+			continue
+		}
+		node.cmd = runCmd
+		log.Infof("Eth1 node started after %d retries", retries)
+		break
 	}
-	if err = helpers.WaitForTextInFile(file, "Started P2P networking"); err != nil {
-		return fmt.Errorf("P2P log not found, this means the eth1 chain had issues starting: %w", err)
+	if retryErr != nil {
+		return retryErr
 	}
 
 	// Mark node as ready.
 	close(node.started)
-	node.cmd = runCmd
 
-	return runCmd.Wait()
+	return node.cmd.Wait()
 }
 
 // Started checks whether ETH1 node is started and ready to be queried.
@@ -132,5 +177,9 @@ func (node *Node) Resume() error {
 
 // Stop kills the component and its underlying process.
 func (node *Node) Stop() error {
-	return node.cmd.Process.Kill()
+	return helpers.GracefulStop(node.cmd.Process)
+}
+
+func (node *Node) UnderlyingProcess() *os.Process {
+	return node.cmd.Process
 }

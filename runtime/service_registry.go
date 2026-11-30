@@ -5,11 +5,7 @@ package runtime
 import (
 	"fmt"
 	"reflect"
-
-	"github.com/sirupsen/logrus"
 )
-
-var log = logrus.WithField("prefix", "registry")
 
 // Service is a struct that can be registered into a ServiceRegistry for
 // easy dependency management.
@@ -31,7 +27,7 @@ type ServiceRegistry struct {
 	serviceTypes []reflect.Type           // keep an ordered slice of registered service types.
 }
 
-// NewServiceRegistry starts a registry instance for convenience
+// NewServiceRegistry starts a registry instance for convenience.
 func NewServiceRegistry() *ServiceRegistry {
 	return &ServiceRegistry{
 		services: make(map[reflect.Type]Service),
@@ -40,7 +36,6 @@ func NewServiceRegistry() *ServiceRegistry {
 
 // StartAll initialized each service in order of registration.
 func (s *ServiceRegistry) StartAll() {
-	log.Debugf("Starting %d services: %v", len(s.serviceTypes), s.serviceTypes)
 	for _, kind := range s.serviceTypes {
 		log.Debugf("Starting service type %v", kind)
 		go s.services[kind].Start()
@@ -84,8 +79,8 @@ func (s *ServiceRegistry) RegisterService(service Service) error {
 // FetchService takes in a struct pointer and sets the value of that pointer
 // to a service currently stored in the service registry. This ensures the input argument is
 // set to the right pointer that refers to the originally registered service.
-func (s *ServiceRegistry) FetchService(service interface{}) error {
-	if reflect.TypeOf(service).Kind() != reflect.Ptr {
+func (s *ServiceRegistry) FetchService(service any) error {
+	if reflect.TypeOf(service).Kind() != reflect.Pointer {
 		return fmt.Errorf("input must be of pointer type, received value type instead: %T", service)
 	}
 	element := reflect.ValueOf(service).Elem()

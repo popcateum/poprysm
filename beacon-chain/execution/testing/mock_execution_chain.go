@@ -9,33 +9,27 @@ import (
 	"net/http/httptest"
 	"time"
 
-	"github.com/ethereum/go-ethereum/accounts/abi/bind/backends"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/execution/types"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	gethTypes "github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/ethclient/simulated"
 	"github.com/ethereum/go-ethereum/rpc"
-	"github.com/prysmaticlabs/prysm/v3/async/event"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/execution/types"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/state"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
+	"github.com/pkg/errors"
 )
 
 // Chain defines a properly functioning mock for the powchain service.
 type Chain struct {
-	ChainFeed         *event.Feed
 	LatestBlockNumber *big.Int
 	HashesByHeight    map[int][]byte
 	TimesByHeight     map[int]uint64
 	BlockNumberByTime map[uint64]*big.Int
-	Eth1Data          *ethpb.Eth1Data
 	GenesisEth1Block  *big.Int
-	GenesisState      state.BeaconState
 	CurrEndpoint      string
 	CurrError         error
-	Endpoints         []string
-	Errors            []error
+	NotConnected      bool
 }
 
 // GenesisTime represents a static past date - JAN 01 2000.
@@ -103,23 +97,8 @@ func (m *Chain) BlockByTimestamp(_ context.Context, time uint64) (*types.HeaderI
 	return &types.HeaderInfo{Number: chosenNumber, Time: chosenTime}, nil
 }
 
-// ChainStartEth1Data --
-func (m *Chain) ChainStartEth1Data() *ethpb.Eth1Data {
-	return m.Eth1Data
-}
-
-// PreGenesisState --
-func (m *Chain) PreGenesisState() state.BeaconState {
-	return m.GenesisState
-}
-
-// ClearPreGenesisData --
-func (*Chain) ClearPreGenesisData() {
-	// no-op
-}
-
-func (*Chain) ExecutionClientConnected() bool {
-	return true
+func (m *Chain) ExecutionClientConnected() bool {
+	return !m.NotConnected
 }
 
 func (m *Chain) ExecutionClientEndpoint() string {
@@ -130,22 +109,94 @@ func (m *Chain) ExecutionClientConnectionErr() error {
 	return m.CurrError
 }
 
-func (m *Chain) ETH1Endpoints() []string {
-	return m.Endpoints
-}
-
-func (m *Chain) ETH1ConnectionErrors() []error {
-	return m.Errors
-}
-
 // RPCClient defines the mock rpc client.
 type RPCClient struct {
-	Backend *backends.SimulatedBackend
+	Backend     *simulated.Backend
+	BlockNumMap map[uint64]*types.HeaderInfo
 }
 
 func (*RPCClient) Close() {}
 
-func (*RPCClient) CallContext(_ context.Context, _ interface{}, _ string, _ ...interface{}) error {
+func (r *RPCClient) CallContext(ctx context.Context, obj any, methodName string, args ...any) error {
+	if r.BlockNumMap != nil && methodName == "eth_getBlockByNumber" {
+		val, ok := args[0].(string)
+		if !ok {
+			return errors.Errorf("wrong argument type provided: %T", args[0])
+		}
+		num, err := hexutil.DecodeBig(val)
+		if err != nil {
+			return err
+		}
+		b := r.BlockNumMap[num.Uint64()]
+		assertedObj, ok := obj.(**types.HeaderInfo)
+		if !ok {
+			return errors.Errorf("wrong argument type provided: %T", obj)
+		}
+		*assertedObj = b
+		return nil
+	}
+	if r.Backend == nil && methodName == "eth_getBlockByNumber" {
+		h := &gethTypes.Header{
+			Number: big.NewInt(15),
+			Time:   150,
+		}
+		assertedObj, ok := obj.(**types.HeaderInfo)
+		if !ok {
+			return errors.Errorf("wrong argument type provided: %T", obj)
+		}
+		*assertedObj = &types.HeaderInfo{
+			Hash:   h.Hash(),
+			Number: h.Number,
+			Time:   h.Time,
+		}
+		return nil
+	}
+	switch methodName {
+	case "eth_getBlockByNumber":
+		val, ok := args[0].(string)
+		if !ok {
+			return errors.Errorf("wrong argument type provided: %T", args[0])
+		}
+		var num *big.Int
+		var err error
+		if val != "latest" {
+			num, err = hexutil.DecodeBig(val)
+			if err != nil {
+				return err
+			}
+		}
+		h, err := r.Backend.Client().HeaderByNumber(ctx, num)
+		if err != nil {
+			return err
+		}
+		assertedObj, ok := obj.(**types.HeaderInfo)
+		if !ok {
+			return errors.Errorf("wrong argument type provided: %T", obj)
+		}
+		*assertedObj = &types.HeaderInfo{
+			Hash:   h.Hash(),
+			Number: h.Number,
+			Time:   h.Time,
+		}
+	case "eth_getBlockByHash":
+		val, ok := args[0].(common.Hash)
+		if !ok {
+			return errors.Errorf("wrong argument type provided: %T", args[0])
+		}
+		h, err := r.Backend.Client().HeaderByHash(ctx, val)
+		if err != nil {
+			return err
+		}
+		assertedObj, ok := obj.(**types.HeaderInfo)
+		if !ok {
+			return errors.Errorf("wrong argument type provided: %T", obj)
+		}
+		*assertedObj = &types.HeaderInfo{
+			Hash:   h.Hash(),
+			Number: h.Number,
+			Time:   h.Time,
+		}
+	}
 	return nil
 }
 
@@ -160,12 +211,11 @@ func (r *RPCClient) BatchCall(b []rpc.BatchElem) error {
 		if err != nil {
 			return err
 		}
-		h, err := r.Backend.HeaderByNumber(context.Background(), num)
+		h, err := r.Backend.Client().HeaderByNumber(context.Background(), num)
 		if err != nil {
 			return err
 		}
-		*e.Result.(*gethTypes.Header) = *h
-
+		*e.Result.(*types.HeaderInfo) = types.HeaderInfo{Number: h.Number, Time: h.Time, Hash: h.Hash()}
 	}
 	return nil
 }

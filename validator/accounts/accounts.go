@@ -1,7 +1,7 @@
 package accounts
 
 import (
-	"github.com/prysmaticlabs/prysm/v3/validator/keymanager"
+	"github.com/OffchainLabs/prysm/v7/validator/keymanager"
 )
 
 var (

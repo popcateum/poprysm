@@ -1,19 +1,18 @@
 package slashings
 
 import (
-	"context"
 	"testing"
 
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
 )
 
-func proposerSlashingForValIdx(valIdx types.ValidatorIndex) *ethpb.ProposerSlashing {
+func proposerSlashingForValIdx(valIdx primitives.ValidatorIndex) *ethpb.ProposerSlashing {
 	return &ethpb.ProposerSlashing{
 		Header_1: &ethpb.SignedBeaconBlockHeader{
 			Header: &ethpb.BeaconBlockHeader{ProposerIndex: valIdx},
@@ -28,7 +27,7 @@ func TestPool_InsertProposerSlashing(t *testing.T) {
 	type fields struct {
 		wantedErr string
 		pending   []*ethpb.ProposerSlashing
-		included  map[types.ValidatorIndex]bool
+		included  map[primitives.ValidatorIndex]bool
 	}
 	type args struct {
 		slashings []*ethpb.ProposerSlashing
@@ -36,8 +35,8 @@ func TestPool_InsertProposerSlashing(t *testing.T) {
 
 	beaconState, privKeys := util.DeterministicGenesisState(t, 64)
 	slashings := make([]*ethpb.ProposerSlashing, 20)
-	for i := 0; i < len(slashings); i++ {
-		sl, err := util.GenerateProposerSlashingForValidator(beaconState, privKeys[i], types.ValidatorIndex(i))
+	for i := range slashings {
+		sl, err := util.GenerateProposerSlashingForValidator(beaconState, privKeys[i], primitives.ValidatorIndex(i))
 		require.NoError(t, err)
 		slashings[i] = sl
 	}
@@ -45,18 +44,18 @@ func TestPool_InsertProposerSlashing(t *testing.T) {
 	require.NoError(t, beaconState.SetSlot(params.BeaconConfig().SlotsPerEpoch))
 
 	// We mark the following validators with some preconditions.
-	exitedVal, err := beaconState.ValidatorAtIndex(types.ValidatorIndex(2))
+	exitedVal, err := beaconState.ValidatorAtIndex(primitives.ValidatorIndex(2))
 	require.NoError(t, err)
 	exitedVal.WithdrawableEpoch = 0
-	futureExitedVal, err := beaconState.ValidatorAtIndex(types.ValidatorIndex(4))
+	futureExitedVal, err := beaconState.ValidatorAtIndex(primitives.ValidatorIndex(4))
 	require.NoError(t, err)
 	futureExitedVal.WithdrawableEpoch = 17
-	slashedVal, err := beaconState.ValidatorAtIndex(types.ValidatorIndex(5))
+	slashedVal, err := beaconState.ValidatorAtIndex(primitives.ValidatorIndex(5))
 	require.NoError(t, err)
 	slashedVal.Slashed = true
-	require.NoError(t, beaconState.UpdateValidatorAtIndex(types.ValidatorIndex(2), exitedVal))
-	require.NoError(t, beaconState.UpdateValidatorAtIndex(types.ValidatorIndex(4), futureExitedVal))
-	require.NoError(t, beaconState.UpdateValidatorAtIndex(types.ValidatorIndex(5), slashedVal))
+	require.NoError(t, beaconState.UpdateValidatorAtIndex(primitives.ValidatorIndex(2), exitedVal))
+	require.NoError(t, beaconState.UpdateValidatorAtIndex(primitives.ValidatorIndex(4), futureExitedVal))
+	require.NoError(t, beaconState.UpdateValidatorAtIndex(primitives.ValidatorIndex(5), slashedVal))
 
 	tests := []struct {
 		name   string
@@ -68,7 +67,7 @@ func TestPool_InsertProposerSlashing(t *testing.T) {
 			name: "Empty list",
 			fields: fields{
 				pending:  make([]*ethpb.ProposerSlashing, 0),
-				included: make(map[types.ValidatorIndex]bool),
+				included: make(map[primitives.ValidatorIndex]bool),
 			},
 			args: args{
 				slashings: slashings[0:1],
@@ -79,7 +78,7 @@ func TestPool_InsertProposerSlashing(t *testing.T) {
 			name: "Duplicate identical slashing",
 			fields: fields{
 				pending:   slashings[0:1],
-				included:  make(map[types.ValidatorIndex]bool),
+				included:  make(map[primitives.ValidatorIndex]bool),
 				wantedErr: "slashing object already exists in pending proposer slashings",
 			},
 			args: args{
@@ -91,7 +90,7 @@ func TestPool_InsertProposerSlashing(t *testing.T) {
 			name: "Slashing for exited validator",
 			fields: fields{
 				pending:   []*ethpb.ProposerSlashing{},
-				included:  make(map[types.ValidatorIndex]bool),
+				included:  make(map[primitives.ValidatorIndex]bool),
 				wantedErr: "is not slashable",
 			},
 			args: args{
@@ -103,7 +102,7 @@ func TestPool_InsertProposerSlashing(t *testing.T) {
 			name: "Slashing for exiting validator",
 			fields: fields{
 				pending:  []*ethpb.ProposerSlashing{},
-				included: make(map[types.ValidatorIndex]bool),
+				included: make(map[primitives.ValidatorIndex]bool),
 			},
 			args: args{
 				slashings: slashings[4:5],
@@ -114,7 +113,7 @@ func TestPool_InsertProposerSlashing(t *testing.T) {
 			name: "Slashing for slashed validator",
 			fields: fields{
 				pending:   []*ethpb.ProposerSlashing{},
-				included:  make(map[types.ValidatorIndex]bool),
+				included:  make(map[primitives.ValidatorIndex]bool),
 				wantedErr: "not slashable",
 			},
 			args: args{
@@ -126,7 +125,7 @@ func TestPool_InsertProposerSlashing(t *testing.T) {
 			name: "Already included",
 			fields: fields{
 				pending: []*ethpb.ProposerSlashing{},
-				included: map[types.ValidatorIndex]bool{
+				included: map[primitives.ValidatorIndex]bool{
 					1: true,
 				},
 				wantedErr: "cannot be slashed",
@@ -143,7 +142,7 @@ func TestPool_InsertProposerSlashing(t *testing.T) {
 					slashings[0],
 					slashings[2],
 				},
-				included: make(map[types.ValidatorIndex]bool),
+				included: make(map[primitives.ValidatorIndex]bool),
 			},
 			args: args{
 				slashings: slashings[1:2],
@@ -163,7 +162,7 @@ func TestPool_InsertProposerSlashing(t *testing.T) {
 			}
 			var err error
 			for i := 0; i < len(tt.args.slashings); i++ {
-				err = p.InsertProposerSlashing(context.Background(), beaconState, tt.args.slashings[i])
+				err = p.InsertProposerSlashing(t.Context(), beaconState, tt.args.slashings[i])
 			}
 			if tt.fields.wantedErr != "" {
 				require.ErrorContains(t, tt.fields.wantedErr, err)
@@ -186,8 +185,8 @@ func TestPool_InsertProposerSlashing_SigFailsVerify_ClearPool(t *testing.T) {
 	params.OverrideBeaconConfig(conf)
 	beaconState, privKeys := util.DeterministicGenesisState(t, 64)
 	slashings := make([]*ethpb.ProposerSlashing, 2)
-	for i := 0; i < 2; i++ {
-		sl, err := util.GenerateProposerSlashingForValidator(beaconState, privKeys[i], types.ValidatorIndex(i))
+	for i := range 2 {
+		sl, err := util.GenerateProposerSlashingForValidator(beaconState, privKeys[i], primitives.ValidatorIndex(i))
 		require.NoError(t, err)
 		slashings[i] = sl
 	}
@@ -199,8 +198,8 @@ func TestPool_InsertProposerSlashing_SigFailsVerify_ClearPool(t *testing.T) {
 		pendingProposerSlashing: make([]*ethpb.ProposerSlashing, 0),
 	}
 	// We only want a single slashing to remain.
-	require.NoError(t, p.InsertProposerSlashing(context.Background(), beaconState, slashings[0]))
-	err := p.InsertProposerSlashing(context.Background(), beaconState, slashings[1])
+	require.NoError(t, p.InsertProposerSlashing(t.Context(), beaconState, slashings[0]))
+	err := p.InsertProposerSlashing(t.Context(), beaconState, slashings[1])
 	require.ErrorContains(t, "could not verify proposer slashing", err, "Expected slashing with bad signature to fail")
 	assert.Equal(t, 1, len(p.pendingProposerSlashing))
 }
@@ -208,7 +207,7 @@ func TestPool_InsertProposerSlashing_SigFailsVerify_ClearPool(t *testing.T) {
 func TestPool_MarkIncludedProposerSlashing(t *testing.T) {
 	type fields struct {
 		pending  []*ethpb.ProposerSlashing
-		included map[types.ValidatorIndex]bool
+		included map[primitives.ValidatorIndex]bool
 	}
 	type args struct {
 		slashing *ethpb.ProposerSlashing
@@ -225,7 +224,7 @@ func TestPool_MarkIncludedProposerSlashing(t *testing.T) {
 				pending: []*ethpb.ProposerSlashing{
 					proposerSlashingForValIdx(1),
 				},
-				included: make(map[types.ValidatorIndex]bool),
+				included: make(map[primitives.ValidatorIndex]bool),
 			},
 			args: args{
 				slashing: proposerSlashingForValIdx(3),
@@ -234,7 +233,7 @@ func TestPool_MarkIncludedProposerSlashing(t *testing.T) {
 				pending: []*ethpb.ProposerSlashing{
 					proposerSlashingForValIdx(1),
 				},
-				included: map[types.ValidatorIndex]bool{
+				included: map[primitives.ValidatorIndex]bool{
 					3: true,
 				},
 			},
@@ -247,7 +246,7 @@ func TestPool_MarkIncludedProposerSlashing(t *testing.T) {
 					proposerSlashingForValIdx(2),
 					proposerSlashingForValIdx(3),
 				},
-				included: map[types.ValidatorIndex]bool{
+				included: map[primitives.ValidatorIndex]bool{
 					0: true,
 				},
 			},
@@ -259,7 +258,7 @@ func TestPool_MarkIncludedProposerSlashing(t *testing.T) {
 					proposerSlashingForValIdx(1),
 					proposerSlashingForValIdx(3),
 				},
-				included: map[types.ValidatorIndex]bool{
+				included: map[primitives.ValidatorIndex]bool{
 					0: true,
 					2: true,
 				},
@@ -280,7 +279,7 @@ func TestPool_MarkIncludedProposerSlashing(t *testing.T) {
 					proposerSlashingForValIdx(9),
 					proposerSlashingForValIdx(10),
 				},
-				included: map[types.ValidatorIndex]bool{
+				included: map[primitives.ValidatorIndex]bool{
 					0: true,
 				},
 			},
@@ -299,7 +298,7 @@ func TestPool_MarkIncludedProposerSlashing(t *testing.T) {
 					proposerSlashingForValIdx(9),
 					proposerSlashingForValIdx(10),
 				},
-				included: map[types.ValidatorIndex]bool{
+				included: map[primitives.ValidatorIndex]bool{
 					0: true,
 					7: true,
 				},
@@ -329,8 +328,8 @@ func TestPool_PendingProposerSlashings(t *testing.T) {
 	}
 	beaconState, privKeys := util.DeterministicGenesisState(t, 64)
 	slashings := make([]*ethpb.ProposerSlashing, 20)
-	for i := 0; i < len(slashings); i++ {
-		sl, err := util.GenerateProposerSlashingForValidator(beaconState, privKeys[i], types.ValidatorIndex(i))
+	for i := range slashings {
+		sl, err := util.GenerateProposerSlashingForValidator(beaconState, privKeys[i], primitives.ValidatorIndex(i))
 		require.NoError(t, err)
 		slashings[i] = sl
 	}
@@ -374,7 +373,7 @@ func TestPool_PendingProposerSlashings(t *testing.T) {
 			p := &Pool{
 				pendingProposerSlashing: tt.fields.pending,
 			}
-			assert.DeepEqual(t, tt.want, p.PendingProposerSlashings(context.Background(), beaconState, tt.fields.noLimit))
+			assert.DeepEqual(t, tt.want, p.PendingProposerSlashings(t.Context(), beaconState, tt.fields.noLimit))
 		})
 	}
 }
@@ -396,8 +395,8 @@ func TestPool_PendingProposerSlashings_Slashed(t *testing.T) {
 	slashings := make([]*ethpb.ProposerSlashing, 32)
 	slashings2 := make([]*ethpb.ProposerSlashing, 32)
 	result := make([]*ethpb.ProposerSlashing, 32)
-	for i := 0; i < len(slashings); i++ {
-		sl, err := util.GenerateProposerSlashingForValidator(beaconState, privKeys[i], types.ValidatorIndex(i))
+	for i := range slashings {
+		sl, err := util.GenerateProposerSlashingForValidator(beaconState, privKeys[i], primitives.ValidatorIndex(i))
 		require.NoError(t, err)
 		slashings[i] = sl
 		slashings2[i] = sl
@@ -430,7 +429,7 @@ func TestPool_PendingProposerSlashings_Slashed(t *testing.T) {
 			p := &Pool{
 				pendingProposerSlashing: tt.fields.pending,
 			}
-			result := p.PendingProposerSlashings(context.Background(), beaconState, tt.fields.all /*noLimit*/)
+			result := p.PendingProposerSlashings(t.Context(), beaconState, tt.fields.all /*noLimit*/)
 			t.Log(tt.want[0].Header_1.Header.ProposerIndex)
 			t.Log(result[0].Header_1.Header.ProposerIndex)
 			assert.DeepEqual(t, tt.want, result)

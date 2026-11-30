@@ -7,45 +7,48 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
-	"math"
+	"iter"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/dgraph-io/ristretto"
+	"github.com/OffchainLabs/prysm/v7/api"
+	"github.com/OffchainLabs/prysm/v7/api/client"
+	eventClient "github.com/OffchainLabs/prysm/v7/api/client/event"
+	"github.com/OffchainLabs/prysm/v7/api/server/structs"
+	"github.com/OffchainLabs/prysm/v7/async/event"
+	"github.com/OffchainLabs/prysm/v7/cmd"
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/config/proposer"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	validatortypes "github.com/OffchainLabs/prysm/v7/consensus-types/validator"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls"
+	"github.com/OffchainLabs/prysm/v7/crypto/hash"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	"github.com/OffchainLabs/prysm/v7/monitoring/tracing/trace"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	validatorpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1/validator-client"
+	"github.com/OffchainLabs/prysm/v7/time/slots"
+	accountsiface "github.com/OffchainLabs/prysm/v7/validator/accounts/iface"
+	"github.com/OffchainLabs/prysm/v7/validator/accounts/wallet"
+	"github.com/OffchainLabs/prysm/v7/validator/client/iface"
+	"github.com/OffchainLabs/prysm/v7/validator/db"
+	"github.com/OffchainLabs/prysm/v7/validator/graffiti"
+	validatorHelpers "github.com/OffchainLabs/prysm/v7/validator/helpers"
+	"github.com/OffchainLabs/prysm/v7/validator/keymanager"
+	remoteweb3signer "github.com/OffchainLabs/prysm/v7/validator/keymanager/remote-web3signer"
+	"github.com/dgraph-io/ristretto/v2"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
-	lru "github.com/hashicorp/golang-lru"
 	"github.com/pkg/errors"
-	"github.com/prysmaticlabs/prysm/v3/async/event"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/altair"
-	"github.com/prysmaticlabs/prysm/v3/config/features"
-	fieldparams "github.com/prysmaticlabs/prysm/v3/config/fieldparams"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	validatorserviceconfig "github.com/prysmaticlabs/prysm/v3/config/validator/service"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/blocks"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/interfaces"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/crypto/hash"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/time/slots"
-	accountsiface "github.com/prysmaticlabs/prysm/v3/validator/accounts/iface"
-	"github.com/prysmaticlabs/prysm/v3/validator/accounts/wallet"
-	"github.com/prysmaticlabs/prysm/v3/validator/client/iface"
-	vdb "github.com/prysmaticlabs/prysm/v3/validator/db"
-	"github.com/prysmaticlabs/prysm/v3/validator/db/kv"
-	"github.com/prysmaticlabs/prysm/v3/validator/graffiti"
-	"github.com/prysmaticlabs/prysm/v3/validator/keymanager"
-	"github.com/prysmaticlabs/prysm/v3/validator/keymanager/local"
-	remoteweb3signer "github.com/prysmaticlabs/prysm/v3/validator/keymanager/remote-web3signer"
 	"github.com/sirupsen/logrus"
-	"go.opencensus.io/trace"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -53,104 +56,177 @@ import (
 // keyFetchPeriod is the frequency that we try to refetch validating keys
 // in case no keys were fetched previously.
 var (
-	keyRefetchPeriod                = 30 * time.Second
 	ErrBuilderValidatorRegistration = errors.New("Builder API validator registration unsuccessful")
+	ErrValidatorsAllExited          = errors.New("All validators are exited, no more work to perform...")
 )
 
 var (
 	msgCouldNotFetchKeys = "could not fetch validating keys"
-	msgNoKeysFetched     = "No validating keys fetched. Trying again"
+	msgNoKeysFetched     = "No validating keys fetched. Waiting for keys..."
 )
 
 type validator struct {
-	logValidatorBalances               bool
-	useWeb                             bool
-	emitAccountMetrics                 bool
-	domainDataLock                     sync.Mutex
-	attLogsLock                        sync.Mutex
-	aggregatedSlotCommitteeIDCacheLock sync.Mutex
-	highestValidSlotLock               sync.Mutex
-	prevBalanceLock                    sync.RWMutex
-	slashableKeysLock                  sync.RWMutex
-	eipImportBlacklistedPublicKeys     map[[fieldparams.BLSPubkeyLength]byte]bool
-	walletInitializedFeed              *event.Feed
-	attLogs                            map[[32]byte]*attSubmitted
-	startBalances                      map[[fieldparams.BLSPubkeyLength]byte]uint64
-	duties                             *ethpb.DutiesResponse
-	prevBalance                        map[[fieldparams.BLSPubkeyLength]byte]uint64
-	pubkeyToValidatorIndex             map[[fieldparams.BLSPubkeyLength]byte]types.ValidatorIndex
-	signedValidatorRegistrations       map[[fieldparams.BLSPubkeyLength]byte]*ethpb.SignedValidatorRegistrationV1
-	graffitiOrderedIndex               uint64
-	aggregatedSlotCommitteeIDCache     *lru.Cache
-	domainDataCache                    *ristretto.Cache
-	highestValidSlot                   types.Slot
-	genesisTime                        uint64
-	blockFeed                          *event.Feed
-	interopKeysConfig                  *local.InteropKeymanagerConfig
-	wallet                             *wallet.Wallet
-	graffitiStruct                     *graffiti.Graffiti
-	node                               ethpb.NodeClient
-	slashingProtectionClient           ethpb.SlasherClient
-	db                                 vdb.Database
-	beaconClient                       ethpb.BeaconChainClient
-	keyManager                         keymanager.IKeymanager
-	ticker                             slots.Ticker
-	validatorClient                    ethpb.BeaconNodeValidatorClient
-	graffiti                           []byte
-	voteStats                          voteStats
-	syncCommitteeStats                 syncCommitteeStats
-	Web3SignerConfig                   *remoteweb3signer.SetupConfig
-	proposerSettings                   *validatorserviceconfig.ProposerSettings
-	walletInitializedChannel           chan *wallet.Wallet
+	distributed                  bool
+	enableAPI                    bool
+	disableDutiesPolling         bool
+	emitAccountMetrics           bool
+	logValidatorPerformance      bool
+	submissionLogsLock           sync.Mutex
+	highestValidSlotLock         sync.Mutex
+	blacklistedPubkeysLock       sync.RWMutex
+	prevEpochBalancesLock        sync.RWMutex
+	attestedSlotsLock            sync.RWMutex
+	cachedAttestationDataLock    sync.RWMutex
+	builderRequestAuthsLock      sync.Mutex
+	domainDataLock               sync.RWMutex
+	cachedAttestationData        *ethpb.AttestationData
+	graffitiOrderedIndex         uint64
+	walletInitializedFeed        *event.Feed
+	walletInitializedChan        chan *wallet.Wallet
+	wallet                       *wallet.Wallet
+	accountsChangedChannel       chan [][fieldparams.BLSPubkeyLength]byte
+	blacklistedPubkeys           map[[fieldparams.BLSPubkeyLength]byte]bool
+	prevEpochBalances            map[[fieldparams.BLSPubkeyLength]byte]uint64
+	startBalances                map[[fieldparams.BLSPubkeyLength]byte]uint64
+	attestedSlotsByKeyByEpoch    map[primitives.Epoch]map[[fieldparams.BLSPubkeyLength]byte]primitives.Slot
+	web3SignerConfig             *remoteweb3signer.SetupConfig
+	proposerSettings             *proposer.Settings // immutable snapshot guarded by proposerSettingsMu
+	proposerSettingsMu           sync.RWMutex
+	submittedPrefSlots           slotReservations
+	submittedBuilderPrefSlots    slotReservations
+	connTracker                  connTracker // per push kind, the conn generation last confirmed pushed
+	submittedAtts                map[submittedAttKey]*submittedAtt
+	submittedAggregates          map[submittedAttKey]*submittedAtt
+	submittedSyncMessages        map[slotRootKey][]uint64
+	submittedSyncContributions   map[slotRootKey]*submittedSyncContribution
+	submittedPayloadAtts         map[submittedPayloadAttKey][]uint64
+	validatorsRegBatchSize       int
+	duties                       *dutyStore
+	healthMonitor                *healthMonitor
+	nextFetchInFlight            atomic.Bool
+	doppelGanger                 doppelGangerTracker
+	domainDataCache              *ristretto.Cache[string, proto.Message]
+	slotFeed                     *event.Feed
+	graffitiStruct               *graffiti.Graffiti
+	highestValidSlot             primitives.Slot
+	eventsChannel                chan *eventClient.Event
+	payloadAvailability          *payloadAvailability
+	head                         *headTracker
+	dutyAwareShutdown            *dutyAwareShutdownTracker
+	pubkeyToStatus               map[[fieldparams.BLSPubkeyLength]byte]*validatorStatus
+	pubkeyToStatusLock           sync.RWMutex // guards pubkeyToStatus; all readers go through statusCache
+	signedValidatorRegistrations map[[fieldparams.BLSPubkeyLength]byte]*ethpb.SignedValidatorRegistrationV1
+	builderRequestAuths          map[builderRequestAuthKey]*ethpb.SignedBuilderRequestAuth
+	aggSelector                  aggregatorSelector
+	validatorClient              iface.ValidatorClient
+	chainClient                  iface.ChainClient
+	nodeClient                   iface.NodeClient
+	db                           db.Database
+	conn                         *validatorHelpers.NodeConnection
+	accountChangedSub            event.Subscription
+	ticker                       slots.Ticker
+	km                           keymanager.IKeymanager
+	graffiti                     []byte
+	genesisTime                  time.Time
+	genesisTimeLock              sync.RWMutex // guards genesisTime writes against GenesisTime readers
+	voteStats                    voteStats
 }
 
 type validatorStatus struct {
 	publicKey []byte
 	status    *ethpb.ValidatorStatusResponse
-	index     types.ValidatorIndex
+	index     primitives.ValidatorIndex
+}
+
+// signingFunc defines a type for the function that signs a message.
+type signingFunc func(context.Context, *validatorpb.SignRequest) (bls.Signature, error)
+
+// statusCache returns pubkeyToStatus for lock-free reads: entries are never
+// mutated in place, updateValidatorStatusCache replaces the map wholesale.
+func (v *validator) statusCache() map[[fieldparams.BLSPubkeyLength]byte]*validatorStatus {
+	v.pubkeyToStatusLock.RLock()
+	defer v.pubkeyToStatusLock.RUnlock()
+	return v.pubkeyToStatus
+}
+
+func (v *validator) indexFromPubkey(pubKey [fieldparams.BLSPubkeyLength]byte) (primitives.ValidatorIndex, error) {
+	s, ok := v.statusCache()[pubKey]
+	if !ok {
+		return 0, fmt.Errorf("validator index not found for pubkey %#x", pubKey)
+	}
+	return s.index, nil
 }
 
 // Done cleans up the validator.
 func (v *validator) Done() {
-	v.ticker.Done()
+	if v.accountChangedSub != nil {
+		v.accountChangedSub.Unsubscribe()
+	}
+	if v.ticker != nil {
+		v.ticker.Done()
+	}
 }
 
-// WaitForKeymanagerInitialization checks if the validator needs to wait for
-func (v *validator) WaitForKeymanagerInitialization(ctx context.Context) error {
-	genesisRoot, err := v.db.GenesisValidatorsRoot(ctx)
-	if err != nil {
-		return errors.Wrap(err, "unable to retrieve valid genesis validators root while initializing key manager")
-	}
+func (v *validator) GenesisTime() time.Time {
+	v.genesisTimeLock.RLock()
+	defer v.genesisTimeLock.RUnlock()
+	return v.genesisTime
+}
 
-	if v.useWeb && v.wallet == nil {
-		log.Info("Waiting for keymanager to initialize validator client with web UI")
-		// if wallet is not set, wait for it to be set through the UI
-		km, err := waitForWebWalletInitialization(ctx, v.walletInitializedFeed, v.walletInitializedChannel)
+func (v *validator) EventsChan() <-chan *eventClient.Event {
+	return v.eventsChannel
+}
+
+func (v *validator) AccountsChangedChan() <-chan [][fieldparams.BLSPubkeyLength]byte {
+	return v.accountsChangedChannel
+}
+
+// WaitForKeymanagerInitialization checks if the validator needs to wait for keymanager initialization.
+func (v *validator) WaitForKeymanagerInitialization(ctx context.Context) error {
+	ctx, span := trace.StartSpan(ctx, "validator.WaitForKeymanagerInitialization")
+	defer span.End()
+
+	switch {
+	// When Web3Signer is configured, initialize the keymanager separately.
+	case v.web3SignerConfig != nil:
+		gvr, err := v.db.GenesisValidatorsRoot(ctx)
+		if err != nil {
+			return errors.Wrap(err, "unable to retrieve valid genesis validators root while initializing web3signer keymanager")
+		}
+
+		v.web3SignerConfig.GenesisValidatorsRoot = gvr
+		keyManager, err := remoteweb3signer.NewKeymanager(ctx, v.web3SignerConfig)
+		if err != nil {
+			return errors.Wrap(err, "could not initialize web3signer keymanager")
+		}
+		v.km = keyManager
+	case v.wallet != nil:
+		keyManager, err := v.wallet.InitializeKeymanager(ctx, accountsiface.InitKeymanagerConfig{ListenForChanges: true})
+		if err != nil {
+			return errors.Wrap(err, "could not initialize key manager")
+		}
+		v.km = keyManager
+	case v.enableAPI:
+		km, err := waitForWebWalletInitialization(ctx, v.walletInitializedFeed, v.walletInitializedChan)
 		if err != nil {
 			return err
 		}
-		v.keyManager = km
-	} else {
-		if v.interopKeysConfig != nil {
-			keyManager, err := local.NewInteropKeymanager(ctx, v.interopKeysConfig.Offset, v.interopKeysConfig.NumValidatorKeys)
-			if err != nil {
-				return errors.Wrap(err, "could not generate interop keys for key manager")
-			}
-			v.keyManager = keyManager
-		} else if v.wallet == nil {
-			return errors.New("wallet not set")
-		} else {
-			if v.Web3SignerConfig != nil {
-				v.Web3SignerConfig.GenesisValidatorsRoot = genesisRoot
-			}
-			keyManager, err := v.wallet.InitializeKeymanager(ctx, accountsiface.InitKeymanagerConfig{ListenForChanges: true, Web3SignerConfig: v.Web3SignerConfig})
-			if err != nil {
-				return errors.Wrap(err, "could not initialize key manager")
-			}
-			v.keyManager = keyManager
-		}
+		v.km = km
+	default:
+		return wallet.ErrNoWalletFound
 	}
-	recheckKeys(ctx, v.db, v.keyManager)
+
+	if v.km == nil {
+		return errors.New("key manager not set")
+	}
+	recheckKeys(ctx, v.db, v.km)
+	if err := v.snapshotBootKeysForDoppelGanger(ctx); err != nil {
+		return err
+	}
+	if v.accountChangedSub != nil {
+		v.accountChangedSub.Unsubscribe()
+	}
+	v.accountChangedSub = v.km.SubscribeAccountChanges(v.accountsChangedChannel)
 	return nil
 }
 
@@ -160,6 +236,10 @@ func waitForWebWalletInitialization(
 	walletInitializedEvent *event.Feed,
 	walletChan chan *wallet.Wallet,
 ) (keymanager.IKeymanager, error) {
+	ctx, span := trace.StartSpan(ctx, "validator.waitForWebWalletInitialization")
+	defer span.End()
+
+	log.Info("Waiting for keymanager to initialize validator client with web UI or /v2/validator/wallet/create REST api")
 	sub := walletInitializedEvent.Subscribe(walletChan)
 	defer sub.Unsubscribe()
 	for {
@@ -180,41 +260,37 @@ func waitForWebWalletInitialization(
 }
 
 // recheckKeys checks if the validator has any keys that need to be rechecked.
-// the keymanager implements a subscription to push these updates to the validator.
-func recheckKeys(ctx context.Context, valDB vdb.Database, keyManager keymanager.IKeymanager) {
-	var validatingKeys [][fieldparams.BLSPubkeyLength]byte
-	var err error
-	validatingKeys, err = keyManager.FetchValidatingPublicKeys(ctx)
+// The keymanager implements a subscription to push these updates to the validator.
+func recheckKeys(ctx context.Context, valDB db.Database, km keymanager.IKeymanager) {
+	ctx, span := trace.StartSpan(ctx, "validator.recheckKeys")
+	defer span.End()
+
+	// Subscribe before the initial fetch so account changes in between are not missed.
+	pubKeysChan := make(chan [][fieldparams.BLSPubkeyLength]byte, 1)
+	sub := km.SubscribeAccountChanges(pubKeysChan)
+	validatingKeys, err := km.FetchValidatingPublicKeys(ctx)
 	if err != nil {
 		log.WithError(err).Debug("Could not fetch validating keys")
 	}
 	if err := valDB.UpdatePublicKeysBuckets(validatingKeys); err != nil {
 		log.WithError(err).Debug("Could not update public keys buckets")
 	}
-	go recheckValidatingKeysBucket(ctx, valDB, keyManager)
-	for _, key := range validatingKeys {
-		log.WithField(
-			"publicKey", fmt.Sprintf("%#x", bytesutil.Trunc(key[:])),
-		).Info("Validating for public key")
-	}
+	go recheckValidatingKeysBucket(ctx, valDB, sub, pubKeysChan)
 }
 
-// to accounts changes in the keymanager, then updates those keys'
-// buckets in bolt DB if a bucket for a key does not exist.
-func recheckValidatingKeysBucket(ctx context.Context, valDB vdb.Database, km keymanager.IKeymanager) {
-	importedKeymanager, ok := km.(*local.Keymanager)
-	if !ok {
-		return
-	}
-	validatingPubKeysChan := make(chan [][fieldparams.BLSPubkeyLength]byte, 1)
-	sub := importedKeymanager.SubscribeAccountChanges(validatingPubKeysChan)
+// recheckValidatingKeysBucket creates missing DB buckets for keys pushed by the
+// keymanager's account-change subscription.
+func recheckValidatingKeysBucket(ctx context.Context, valDB db.Database, sub event.Subscription, pubKeysChan chan [][fieldparams.BLSPubkeyLength]byte) {
+	ctx, span := trace.StartSpan(ctx, "validator.recheckValidatingKeysBucket")
+	defer span.End()
+
 	defer func() {
 		sub.Unsubscribe()
-		close(validatingPubKeysChan)
+		close(pubKeysChan)
 	}()
 	for {
 		select {
-		case keys := <-validatingPubKeysChan:
+		case keys := <-pubKeysChan:
 			if err := valDB.UpdatePublicKeysBuckets(keys); err != nil {
 				log.WithError(err).Debug("Could not update public keys buckets")
 				continue
@@ -228,65 +304,85 @@ func recheckValidatingKeysBucket(ctx context.Context, valDB vdb.Database, km key
 	}
 }
 
-// WaitForChainStart checks whether the beacon node has started its runtime. That is,
-// it calls to the beacon node which then verifies the ETH1.0 deposit contract logs to check
-// for the ChainStart log to have been emitted. If so, it starts a ticker based on the ChainStart
-// unix timestamp which will be used to keep track of time within the validator client.
+// WaitForChainStart returns genesis time and validators root once the node clock is set,
+// then starts a slot ticker from that genesis time.
 func (v *validator) WaitForChainStart(ctx context.Context) error {
 	ctx, span := trace.StartSpan(ctx, "validator.WaitForChainStart")
 	defer span.End()
+
 	// First, check if the beacon chain has started.
-	stream, err := v.validatorClient.WaitForChainStart(ctx, &emptypb.Empty{})
+	log.Info("Syncing with beacon node to align on chain genesis info")
+
+	chainStartRes, err := v.validatorClient.WaitForChainStart(ctx, &emptypb.Empty{})
+	if errors.Is(err, io.EOF) {
+		return client.ErrConnectionIssue
+	}
+
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return errors.Wrap(ctx.Err(), "context has been canceled so shutting down the loop")
+	}
+
 	if err != nil {
 		return errors.Wrap(
-			iface.ErrConnectionIssue,
-			errors.Wrap(err, "could not setup beacon chain ChainStart streaming client").Error(),
+			client.ErrConnectionIssue,
+			errors.Wrap(err, "could not receive ChainStart from stream").Error(),
 		)
 	}
 
-	log.Info("Syncing with beacon node to align on chain genesis info")
-	chainStartRes, err := stream.Recv()
-	if err != io.EOF {
-		if ctx.Err() == context.Canceled {
-			return errors.Wrap(ctx.Err(), "context has been canceled so shutting down the loop")
-		}
-		if err != nil {
-			return errors.Wrap(
-				iface.ErrConnectionIssue,
-				errors.Wrap(err, "could not receive ChainStart from stream").Error(),
-			)
-		}
-		v.genesisTime = chainStartRes.GenesisTime
-		curGenValRoot, err := v.db.GenesisValidatorsRoot(ctx)
-		if err != nil {
-			return errors.Wrap(err, "could not get current genesis validators root")
-		}
-		if len(curGenValRoot) == 0 {
-			if err := v.db.SaveGenesisValidatorsRoot(ctx, chainStartRes.GenesisValidatorsRoot); err != nil {
-				return errors.Wrap(err, "could not save genesis validators root")
-			}
-		} else {
-			if !bytes.Equal(curGenValRoot, chainStartRes.GenesisValidatorsRoot) {
-				log.Errorf("The genesis validators root received from the beacon node does not match what is in " +
-					"your validator database. This could indicate that this is a database meant for another network. If " +
-					"you were previously running this validator database on another network, please run --clear-db to " +
-					"clear the database. If not, please file an issue at https://github.com/prysmaticlabs/prysm/issues")
-				return fmt.Errorf(
-					"genesis validators root from beacon node (%#x) does not match root saved in validator db (%#x)",
-					chainStartRes.GenesisValidatorsRoot,
-					curGenValRoot,
-				)
-			}
-		}
-	} else {
-		return iface.ErrConnectionIssue
+	v.genesisTimeLock.Lock()
+	v.genesisTime = time.Unix(int64(chainStartRes.GenesisTime), 0)
+	v.genesisTimeLock.Unlock()
+
+	curGenValRoot, err := v.db.GenesisValidatorsRoot(ctx)
+	if err != nil {
+		return errors.Wrap(err, "could not get current genesis validators root")
 	}
 
-	// Once the ChainStart log is received, we update the genesis time of the validator client
-	// and begin a slot ticker used to track the current slot the beacon node is in.
-	v.ticker = slots.NewSlotTicker(time.Unix(int64(v.genesisTime), 0), params.BeaconConfig().SecondsPerSlot)
-	log.WithField("genesisTime", time.Unix(int64(v.genesisTime), 0)).Info("Beacon chain started")
+	if len(curGenValRoot) == 0 {
+		if err := v.db.SaveGenesisValidatorsRoot(ctx, chainStartRes.GenesisValidatorsRoot); err != nil {
+			return errors.Wrap(err, "could not save genesis validators root")
+		}
+
+		return nil
+	}
+
+	if !bytes.Equal(curGenValRoot, chainStartRes.GenesisValidatorsRoot) {
+		log.Errorf(`The genesis validators root received from the beacon node does not match what is in
+			your validator database. This could indicate that this is a database meant for another network. If
+			you were previously running this validator database on another network, please run --%s to
+			clear the database. If not, please file an issue at https://github.com/prysmaticlabs/prysm/issues`,
+			cmd.ClearDB.Name,
+		)
+		return fmt.Errorf(
+			"genesis validators root from beacon node (%#x) does not match root saved in validator db (%#x)",
+			chainStartRes.GenesisValidatorsRoot,
+			curGenValRoot,
+		)
+	}
+
 	return nil
+}
+
+func (v *validator) SetTicker() {
+	// If a ticker already exists, stop it before creating a new one
+	// to prevent resource leaks.
+
+	// note to reader:
+	// This function chooses to adapt to the existing slot ticker instead of changing how it works
+	// The slot ticker will currently start from genesis time but tick based on the current time.
+	// This means that sometimes we need to reset the ticker to avoid replaying old ticks on a slow consumer of the ticks.
+	// i.e.,
+	// 1. tick starts at 0
+	// 2. loop stops consuming on slot 10 due to accounts changed tigger with no active keys
+	// 3. new active keys are added in slot 20 resolving wait for activation
+	// 4. new tick starts ticking from slot 20 instead of slot 10
+	if v.ticker != nil {
+		v.ticker.Done()
+	}
+	// Once genesis info is received, we update the genesis time of the validator client
+	// and begin a slot ticker used to track the current slot the beacon node is in.
+	v.ticker = slots.NewSlotTicker(v.genesisTime, params.BeaconConfig().SlotDuration())
+	log.WithField("genesisTime", v.genesisTime).Info("Beacon chain started")
 }
 
 // WaitForSync checks whether the beacon node has sync to the latest head.
@@ -294,9 +390,9 @@ func (v *validator) WaitForSync(ctx context.Context) error {
 	ctx, span := trace.StartSpan(ctx, "validator.WaitForSync")
 	defer span.End()
 
-	s, err := v.node.GetSyncStatus(ctx, &emptypb.Empty{})
+	s, err := v.nodeClient.SyncStatus(ctx, &emptypb.Empty{})
 	if err != nil {
-		return errors.Wrap(iface.ErrConnectionIssue, errors.Wrap(err, "could not get sync status").Error())
+		return errors.Wrap(client.ErrConnectionIssue, errors.Wrap(err, "could not get sync status").Error())
 	}
 	if !s.Syncing {
 		return nil
@@ -306,9 +402,9 @@ func (v *validator) WaitForSync(ctx context.Context) error {
 		select {
 		// Poll every half slot.
 		case <-time.After(slots.DivideSlotBy(2 /* twice per slot */)):
-			s, err := v.node.GetSyncStatus(ctx, &emptypb.Empty{})
+			s, err := v.nodeClient.SyncStatus(ctx, &emptypb.Empty{})
 			if err != nil {
-				return errors.Wrap(iface.ErrConnectionIssue, errors.Wrap(err, "could not get sync status").Error())
+				return errors.Wrap(client.ErrConnectionIssue, errors.Wrap(err, "could not get sync status").Error())
 			}
 			if !s.Syncing {
 				return nil
@@ -320,403 +416,104 @@ func (v *validator) WaitForSync(ctx context.Context) error {
 	}
 }
 
-// ReceiveBlocks starts a gRPC client stream listener to obtain
-// blocks from the beacon node. Upon receiving a block, the service
-// broadcasts it to a feed for other usages to subscribe to.
-func (v *validator) ReceiveBlocks(ctx context.Context, connectionErrorChannel chan<- error) {
-	stream, err := v.validatorClient.StreamBlocksAltair(ctx, &ethpb.StreamBlocksRequest{VerifiedOnly: true})
-	if err != nil {
-		log.WithError(err).Error("Failed to retrieve blocks stream, " + iface.ErrConnectionIssue.Error())
-		connectionErrorChannel <- errors.Wrap(iface.ErrConnectionIssue, err.Error())
-		return
-	}
-
-	for {
-		if ctx.Err() == context.Canceled {
-			log.WithError(ctx.Err()).Error("Context canceled - shutting down blocks receiver")
-			return
-		}
-		res, err := stream.Recv()
-		if err != nil {
-			log.WithError(err).Error("Could not receive blocks from beacon node, " + iface.ErrConnectionIssue.Error())
-			connectionErrorChannel <- errors.Wrap(iface.ErrConnectionIssue, err.Error())
-			return
-		}
-		if res == nil || res.Block == nil {
-			continue
-		}
-		var blk interfaces.SignedBeaconBlock
-		switch b := res.Block.(type) {
-		case *ethpb.StreamBlocksResponse_Phase0Block:
-			blk, err = blocks.NewSignedBeaconBlock(b.Phase0Block)
-		case *ethpb.StreamBlocksResponse_AltairBlock:
-			blk, err = blocks.NewSignedBeaconBlock(b.AltairBlock)
-		case *ethpb.StreamBlocksResponse_BellatrixBlock:
-			blk, err = blocks.NewSignedBeaconBlock(b.BellatrixBlock)
-		}
-		if err != nil {
-			log.WithError(err).Error("Failed to wrap signed block")
-			continue
-		}
-		if blk == nil || blk.IsNil() {
-			log.Error("Received nil block")
-			continue
-		}
-		v.highestValidSlotLock.Lock()
-		if blk.Block().Slot() > v.highestValidSlot {
-			v.highestValidSlot = blk.Block().Slot()
-		}
-		v.highestValidSlotLock.Unlock()
-		v.blockFeed.Send(blk)
-	}
-}
-
-func (v *validator) checkAndLogValidatorStatus(statuses []*validatorStatus, activeValCount uint64) bool {
-	activationsPerEpoch :=
-		uint64(math.Max(float64(params.BeaconConfig().MinPerEpochChurnLimit), float64(activeValCount/params.BeaconConfig().ChurnLimitQuotient)))
-
-	nonexistentIndex := types.ValidatorIndex(^uint64(0))
-	var validatorActivated bool
-	for _, status := range statuses {
+func (v *validator) checkAndLogValidatorStatus() bool {
+	nonexistentIndex := primitives.ValidatorIndex(^uint64(0))
+	var someAreActive bool
+	for _, s := range v.statusCache() {
 		fields := logrus.Fields{
-			"pubKey": fmt.Sprintf("%#x", bytesutil.Trunc(status.publicKey)),
-			"status": status.status.Status.String(),
+			"pubkey": fmt.Sprintf("%#x", bytesutil.Trunc(s.publicKey)),
+			"status": s.status.Status.String(),
 		}
-		if status.index != nonexistentIndex {
-			fields["index"] = status.index
+		if s.index != nonexistentIndex {
+			fields["validatorIndex"] = s.index
 		}
 		log := log.WithFields(fields)
 		if v.emitAccountMetrics {
-			fmtKey := fmt.Sprintf("%#x", status.publicKey)
-			ValidatorStatusesGaugeVec.WithLabelValues(fmtKey).Set(float64(status.status.Status))
+			fmtKey, fmtIndex := fmt.Sprintf("%#x", s.publicKey), fmt.Sprintf("%#x", s.index)
+			ValidatorStatusesGaugeVec.WithLabelValues(fmtKey, fmtIndex).Set(float64(s.status.Status))
 		}
-		switch status.status.Status {
+		switch s.status.Status {
 		case ethpb.ValidatorStatus_UNKNOWN_STATUS:
 			log.Info("Waiting for deposit to be observed by beacon node")
 		case ethpb.ValidatorStatus_DEPOSITED:
-			if status.status.PositionInActivationQueue != 0 {
-				log.WithField(
-					"positionInActivationQueue", status.status.PositionInActivationQueue,
-				).Info("Deposit processed, entering activation queue after finalization")
-			}
+			log.Info("Validator deposited, entering activation queue after finalization")
 		case ethpb.ValidatorStatus_PENDING:
-			secondsPerEpoch := uint64(params.BeaconConfig().SlotsPerEpoch.Mul(params.BeaconConfig().SecondsPerSlot))
-			expectedWaitingTime :=
-				time.Duration((status.status.PositionInActivationQueue+activationsPerEpoch)/activationsPerEpoch*secondsPerEpoch) * time.Second
-			if status.status.ActivationEpoch == params.BeaconConfig().FarFutureEpoch {
-				log.WithFields(logrus.Fields{
-					"positionInActivationQueue": status.status.PositionInActivationQueue,
-					"expectedWaitingTime":       expectedWaitingTime.String(),
-				}).Info("Waiting to be assigned activation epoch")
-			} else {
-				log.WithFields(logrus.Fields{
-					"activationEpoch": status.status.ActivationEpoch,
-				}).Info("Waiting for activation")
-			}
+			log.Info("Waiting for activation... Check validator queue status in a block explorer")
 		case ethpb.ValidatorStatus_ACTIVE, ethpb.ValidatorStatus_EXITING:
-			validatorActivated = true
+			someAreActive = true
+			log.WithFields(logrus.Fields{
+				"index": s.index,
+			}).Info("Validator activated")
 		case ethpb.ValidatorStatus_EXITED:
 			log.Info("Validator exited")
 		case ethpb.ValidatorStatus_INVALID:
 			log.Warn("Invalid Eth1 deposit")
 		default:
 			log.WithFields(logrus.Fields{
-				"activationEpoch": status.status.ActivationEpoch,
+				"status": s.status.Status.String(),
 			}).Info("Validator status")
 		}
 	}
-	return validatorActivated
-}
-
-func logActiveValidatorStatus(statuses []*validatorStatus) {
-	for _, s := range statuses {
-		if s.status.Status != ethpb.ValidatorStatus_ACTIVE {
-			continue
-		}
-		log.WithFields(logrus.Fields{
-			"publicKey": fmt.Sprintf("%#x", bytesutil.Trunc(s.publicKey)),
-			"index":     s.index,
-		}).Info("Validator activated")
-	}
-}
-
-// CanonicalHeadSlot returns the slot of canonical block currently found in the
-// beacon chain via RPC.
-func (v *validator) CanonicalHeadSlot(ctx context.Context) (types.Slot, error) {
-	ctx, span := trace.StartSpan(ctx, "validator.CanonicalHeadSlot")
-	defer span.End()
-	head, err := v.beaconClient.GetChainHead(ctx, &emptypb.Empty{})
-	if err != nil {
-		return 0, errors.Wrap(iface.ErrConnectionIssue, err.Error())
-	}
-	return head.HeadSlot, nil
+	return someAreActive
 }
 
 // NextSlot emits the next slot number at the start time of that slot.
-func (v *validator) NextSlot() <-chan types.Slot {
+func (v *validator) NextSlot() <-chan primitives.Slot {
 	return v.ticker.C()
 }
 
 // SlotDeadline is the start time of the next slot.
-func (v *validator) SlotDeadline(slot types.Slot) time.Time {
-	secs := time.Duration((slot + 1).Mul(params.BeaconConfig().SecondsPerSlot))
-	return time.Unix(int64(v.genesisTime), 0 /*ns*/).Add(secs * time.Second)
-}
-
-// CheckDoppelGanger checks if the current actively provided keys have
-// any duplicates active in the network.
-func (v *validator) CheckDoppelGanger(ctx context.Context) error {
-	if !features.Get().EnableDoppelGanger {
-		return nil
-	}
-	pubkeys, err := v.keyManager.FetchValidatingPublicKeys(ctx)
-	if err != nil {
-		return err
-	}
-	log.WithField("keys", len(pubkeys)).Info("Running doppelganger check")
-	// Exit early if no validating pub keys are found.
-	if len(pubkeys) == 0 {
-		return nil
-	}
-	req := &ethpb.DoppelGangerRequest{ValidatorRequests: []*ethpb.DoppelGangerRequest_ValidatorRequest{}}
-	for _, pkey := range pubkeys {
-		copiedKey := pkey
-		attRec, err := v.db.AttestationHistoryForPubKey(ctx, copiedKey)
-		if err != nil {
-			return err
-		}
-		if len(attRec) == 0 {
-			// If no history exists we simply send in a zero
-			// value for the request epoch and root.
-			req.ValidatorRequests = append(req.ValidatorRequests,
-				&ethpb.DoppelGangerRequest_ValidatorRequest{
-					PublicKey:  copiedKey[:],
-					Epoch:      0,
-					SignedRoot: make([]byte, fieldparams.RootLength),
-				})
-			continue
-		}
-		r := retrieveLatestRecord(attRec)
-		if copiedKey != r.PubKey {
-			return errors.New("attestation record mismatched public key")
-		}
-		req.ValidatorRequests = append(req.ValidatorRequests,
-			&ethpb.DoppelGangerRequest_ValidatorRequest{
-				PublicKey:  r.PubKey[:],
-				Epoch:      r.Target,
-				SignedRoot: r.SigningRoot[:],
-			})
-	}
-	resp, err := v.validatorClient.CheckDoppelGanger(ctx, req)
-	if err != nil {
-		return err
-	}
-	// If nothing is returned by the beacon node, we return an
-	// error as it is unsafe for us to proceed.
-	if resp == nil || resp.Responses == nil || len(resp.Responses) == 0 {
-		return errors.New("beacon node returned 0 responses for doppelganger check")
-	}
-	return buildDuplicateError(resp.Responses)
-}
-
-func buildDuplicateError(response []*ethpb.DoppelGangerResponse_ValidatorResponse) error {
-	duplicates := make([][]byte, 0)
-	for _, valRes := range response {
-		if valRes.DuplicateExists {
-			copiedKey := [fieldparams.BLSPubkeyLength]byte{}
-			copy(copiedKey[:], valRes.PublicKey)
-			duplicates = append(duplicates, copiedKey[:])
-		}
-	}
-	if len(duplicates) == 0 {
-		return nil
-	}
-	return errors.Errorf("Duplicate instances exists in the network for validator keys: %#x", duplicates)
-}
-
-// Ensures that the latest attestation history is retrieved.
-func retrieveLatestRecord(recs []*kv.AttestationRecord) *kv.AttestationRecord {
-	if len(recs) == 0 {
-		return nil
-	}
-	lastSource := recs[len(recs)-1].Source
-	chosenRec := recs[len(recs)-1]
-	for i := len(recs) - 1; i >= 0; i-- {
-		// Exit if we are now on a different source
-		// as it is assumed that all source records are
-		// byte sorted.
-		if recs[i].Source != lastSource {
-			break
-		}
-		// If we have a smaller target, we do
-		// change our chosen record.
-		if chosenRec.Target < recs[i].Target {
-			chosenRec = recs[i]
-		}
-	}
-	return chosenRec
-}
-
-// UpdateDuties checks the slot number to determine if the validator's
-// list of upcoming assignments needs to be updated. For example, at the
-// beginning of a new epoch.
-func (v *validator) UpdateDuties(ctx context.Context, slot types.Slot) error {
-	if slot%params.BeaconConfig().SlotsPerEpoch != 0 && v.duties != nil {
-		// Do nothing if not epoch start AND assignments already exist.
-		return nil
-	}
-	// Set deadline to end of epoch.
-	ss, err := slots.EpochStart(slots.ToEpoch(slot) + 1)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithDeadline(ctx, v.SlotDeadline(ss))
-	defer cancel()
-	ctx, span := trace.StartSpan(ctx, "validator.UpdateAssignments")
-	defer span.End()
-
-	validatingKeys, err := v.keyManager.FetchValidatingPublicKeys(ctx)
-	if err != nil {
-		return err
-	}
-
-	// Filter out the slashable public keys from the duties request.
-	filteredKeys := make([][fieldparams.BLSPubkeyLength]byte, 0, len(validatingKeys))
-	v.slashableKeysLock.RLock()
-	for _, pubKey := range validatingKeys {
-		if ok := v.eipImportBlacklistedPublicKeys[pubKey]; !ok {
-			filteredKeys = append(filteredKeys, pubKey)
-		} else {
-			log.WithField(
-				"publicKey", fmt.Sprintf("%#x", bytesutil.Trunc(pubKey[:])),
-			).Warn("Not including slashable public key from slashing protection import " +
-				"in request to update validator duties")
-		}
-	}
-	v.slashableKeysLock.RUnlock()
-
-	req := &ethpb.DutiesRequest{
-		Epoch:      types.Epoch(slot / params.BeaconConfig().SlotsPerEpoch),
-		PublicKeys: bytesutil.FromBytes48Array(filteredKeys),
-	}
-
-	// If duties is nil it means we have had no prior duties and just started up.
-	resp, err := v.validatorClient.GetDuties(ctx, req)
-	if err != nil {
-		v.duties = nil // Clear assignments so we know to retry the request.
-		log.Error(err)
-		return err
-	}
-
-	v.duties = resp
-	v.logDuties(slot, v.duties.CurrentEpochDuties)
-
-	// Non-blocking call for beacon node to start subscriptions for aggregators.
-	go func() {
-		if err := v.subscribeToSubnets(context.Background(), resp); err != nil {
-			log.WithError(err).Error("Failed to subscribe to subnets")
-		}
-	}()
-
-	return nil
-}
-
-// subscribeToSubnets iterates through each validator duty, signs each slot, and asks beacon node
-// to eagerly subscribe to subnets so that the aggregator has attestations to aggregate.
-func (v *validator) subscribeToSubnets(ctx context.Context, res *ethpb.DutiesResponse) error {
-	subscribeSlots := make([]types.Slot, 0, len(res.CurrentEpochDuties)+len(res.NextEpochDuties))
-	subscribeCommitteeIndices := make([]types.CommitteeIndex, 0, len(res.CurrentEpochDuties)+len(res.NextEpochDuties))
-	subscribeIsAggregator := make([]bool, 0, len(res.CurrentEpochDuties)+len(res.NextEpochDuties))
-	alreadySubscribed := make(map[[64]byte]bool)
-
-	for _, duty := range res.CurrentEpochDuties {
-		pk := bytesutil.ToBytes48(duty.PublicKey)
-		if duty.Status == ethpb.ValidatorStatus_ACTIVE || duty.Status == ethpb.ValidatorStatus_EXITING {
-			attesterSlot := duty.AttesterSlot
-			committeeIndex := duty.CommitteeIndex
-
-			alreadySubscribedKey := validatorSubscribeKey(attesterSlot, committeeIndex)
-			if _, ok := alreadySubscribed[alreadySubscribedKey]; ok {
-				continue
-			}
-
-			aggregator, err := v.isAggregator(ctx, duty.Committee, attesterSlot, pk)
-			if err != nil {
-				return errors.Wrap(err, "could not check if a validator is an aggregator")
-			}
-			if aggregator {
-				alreadySubscribed[alreadySubscribedKey] = true
-			}
-
-			subscribeSlots = append(subscribeSlots, attesterSlot)
-			subscribeCommitteeIndices = append(subscribeCommitteeIndices, committeeIndex)
-			subscribeIsAggregator = append(subscribeIsAggregator, aggregator)
-		}
-	}
-
-	for _, duty := range res.NextEpochDuties {
-		if duty.Status == ethpb.ValidatorStatus_ACTIVE || duty.Status == ethpb.ValidatorStatus_EXITING {
-			attesterSlot := duty.AttesterSlot
-			committeeIndex := duty.CommitteeIndex
-
-			alreadySubscribedKey := validatorSubscribeKey(attesterSlot, committeeIndex)
-			if _, ok := alreadySubscribed[alreadySubscribedKey]; ok {
-				continue
-			}
-
-			aggregator, err := v.isAggregator(ctx, duty.Committee, attesterSlot, bytesutil.ToBytes48(duty.PublicKey))
-			if err != nil {
-				return errors.Wrap(err, "could not check if a validator is an aggregator")
-			}
-			if aggregator {
-				alreadySubscribed[alreadySubscribedKey] = true
-			}
-
-			subscribeSlots = append(subscribeSlots, attesterSlot)
-			subscribeCommitteeIndices = append(subscribeCommitteeIndices, committeeIndex)
-			subscribeIsAggregator = append(subscribeIsAggregator, aggregator)
-		}
-	}
-
-	_, err := v.validatorClient.SubscribeCommitteeSubnets(ctx, &ethpb.CommitteeSubnetsSubscribeRequest{
-		Slots:        subscribeSlots,
-		CommitteeIds: subscribeCommitteeIndices,
-		IsAggregator: subscribeIsAggregator,
-	})
-
-	return err
+func (v *validator) SlotDeadline(slot primitives.Slot) time.Time {
+	return v.genesisTime.Add(params.SlotsDuration(slot+1, params.BeaconConfig()))
 }
 
 // RolesAt slot returns the validator roles at the given slot. Returns nil if the
 // validator is known to not have a roles at the slot. Returns UNKNOWN if the
-// validator assignments are unknown. Otherwise returns a valid ValidatorRole map.
-func (v *validator) RolesAt(ctx context.Context, slot types.Slot) (map[[fieldparams.BLSPubkeyLength]byte][]iface.ValidatorRole, error) {
-	rolesAt := make(map[[fieldparams.BLSPubkeyLength]byte][]iface.ValidatorRole)
-	for validator, duty := range v.duties.Duties {
-		var roles []iface.ValidatorRole
+// validator assignments are unknown. Otherwise, returns a valid ValidatorRole map.
+func (v *validator) RolesAt(ctx context.Context, slot primitives.Slot) (map[[fieldparams.BLSPubkeyLength]byte][]validatorRole, error) {
+	ctx, span := trace.StartSpan(ctx, "validator.RolesAt")
+	defer span.End()
+
+	snap := v.duties.snapshot()
+	if !snap.isInitialized() {
+		return nil, errors.New("validator duties are not initialized")
+	}
+
+	var (
+		rolesAt              = make(map[[fieldparams.BLSPubkeyLength]byte][]validatorRole)
+		syncCommitteePubkeys [][fieldparams.BLSPubkeyLength]byte
+	)
+
+	for pk, duty := range snap.currentDuties() {
+		var roles []validatorRole
 
 		if duty == nil {
+			continue
+		}
+		// The store may predate a reload; quarantined keys get no roles at all.
+		if v.isDoppelGangerPending(pk) {
 			continue
 		}
 		if len(duty.ProposerSlots) > 0 {
 			for _, proposerSlot := range duty.ProposerSlots {
 				if proposerSlot != 0 && proposerSlot == slot {
-					roles = append(roles, iface.RoleProposer)
+					roles = append(roles, roleProposer)
 					break
 				}
 			}
 		}
-		if duty.AttesterSlot == slot {
-			roles = append(roles, iface.RoleAttester)
 
-			aggregator, err := v.isAggregator(ctx, duty.Committee, slot, bytesutil.ToBytes48(duty.PublicKey))
+		if duty.AttesterSlot == slot {
+			roles = append(roles, roleAttester)
+
+			aggregator, err := v.isAggregator(ctx, duty.CommitteeLength, slot, pk)
 			if err != nil {
-				return nil, errors.Wrap(err, "could not check if a validator is an aggregator")
+				aggregator = false
+				log.WithError(err).Errorf("Could not check if validator %#x is an aggregator", bytesutil.Trunc(duty.PublicKey))
 			}
 			if aggregator {
-				roles = append(roles, iface.RoleAggregator)
+				roles = append(roles, roleAggregator)
 			}
-
 		}
 
 		// Being assigned to a sync committee for a given slot means that the validator produces and
@@ -724,54 +521,72 @@ func (v *validator) RolesAt(ctx context.Context, slot types.Slot) (map[[fieldpar
 		// the validator checks whether it's in the sync committee of following epoch.
 		inSyncCommittee := false
 		if slots.IsEpochEnd(slot) {
-			if v.duties.NextEpochDuties[validator].IsSyncCommittee {
-				roles = append(roles, iface.RoleSyncCommittee)
+			if snap.isNextSyncCommittee(duty.ValidatorIndex) {
+				roles = append(roles, roleSyncCommittee)
 				inSyncCommittee = true
 			}
 		} else {
 			if duty.IsSyncCommittee {
-				roles = append(roles, iface.RoleSyncCommittee)
+				roles = append(roles, roleSyncCommittee)
 				inSyncCommittee = true
 			}
 		}
+
 		if inSyncCommittee {
-			aggregator, err := v.isSyncCommitteeAggregator(ctx, slot, bytesutil.ToBytes48(duty.PublicKey))
-			if err != nil {
-				return nil, errors.Wrap(err, "could not check if a validator is a sync committee aggregator")
-			}
-			if aggregator {
-				roles = append(roles, iface.RoleSyncCommitteeAggregator)
-			}
+			syncCommitteePubkeys = append(syncCommitteePubkeys, pk)
+		}
+
+		if slices.Contains(snap.ptcSlots(duty.ValidatorIndex), slot) {
+			roles = append(roles, rolePTCMember)
 		}
 
 		if len(roles) == 0 {
-			roles = append(roles, iface.RoleUnknown)
+			roles = append(roles, roleUnknown)
 		}
 
-		var pubKey [fieldparams.BLSPubkeyLength]byte
-		copy(pubKey[:], duty.PublicKey)
-		rolesAt[pubKey] = roles
+		rolesAt[pk] = roles
 	}
+
+	aggPubkeys, err := v.aggSelector.SyncCommitteeAggregators(ctx, slot, syncCommitteePubkeys)
+	if err != nil {
+		log.WithError(err).Error("Could not check if any validator is a sync committee aggregator")
+		return rolesAt, nil
+	}
+	for _, pk := range aggPubkeys {
+		rolesAt[pk] = append(rolesAt[pk], roleSyncCommitteeAggregator)
+	}
+
 	return rolesAt, nil
 }
 
 // Keymanager returns the underlying validator's keymanager.
 func (v *validator) Keymanager() (keymanager.IKeymanager, error) {
-	if v.keyManager == nil {
+	if v.km == nil {
 		return nil, errors.New("keymanager is not initialized")
 	}
-	return v.keyManager, nil
+	return v.km, nil
 }
 
 // isAggregator checks if a validator is an aggregator of a given slot and committee,
 // it uses a modulo calculated by validator count in committee and samples randomness around it.
-func (v *validator) isAggregator(ctx context.Context, committee []types.ValidatorIndex, slot types.Slot, pubKey [fieldparams.BLSPubkeyLength]byte) (bool, error) {
+func (v *validator) isAggregator(
+	ctx context.Context,
+	committeeLength uint64,
+	slot primitives.Slot,
+	pubKey [fieldparams.BLSPubkeyLength]byte,
+) (bool, error) {
+	ctx, span := trace.StartSpan(ctx, "validator.isAggregator")
+	defer span.End()
+
 	modulo := uint64(1)
-	if len(committee)/int(params.BeaconConfig().TargetAggregatorsPerCommittee) > 1 {
-		modulo = uint64(len(committee)) / params.BeaconConfig().TargetAggregatorsPerCommittee
+	if committeeLength/params.BeaconConfig().TargetAggregatorsPerCommittee > 1 {
+		modulo = committeeLength / params.BeaconConfig().TargetAggregatorsPerCommittee
 	}
 
-	slotSig, err := v.signSlotWithSelectionProof(ctx, pubKey, slot)
+	slotSig, err := v.aggSelector.AttestationSelectionProof(ctx, slot, pubKey)
+	if errors.Is(err, errSelectionProofNotFound) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -781,53 +596,24 @@ func (v *validator) isAggregator(ctx context.Context, committee []types.Validato
 	return binary.LittleEndian.Uint64(b[:8])%modulo == 0, nil
 }
 
-// isSyncCommitteeAggregator checks if a validator in an aggregator of a subcommittee for sync committee.
-// it uses a modulo calculated by validator count in committee and samples randomness around it.
-//
-// Spec code:
-// def is_sync_committee_aggregator(signature: BLSSignature) -> bool:
-//
-//	modulo = max(1, SYNC_COMMITTEE_SIZE // SYNC_COMMITTEE_SUBNET_COUNT // TARGET_AGGREGATORS_PER_SYNC_SUBCOMMITTEE)
-//	return bytes_to_uint64(hash(signature)[0:8]) % modulo == 0
-func (v *validator) isSyncCommitteeAggregator(ctx context.Context, slot types.Slot, pubKey [fieldparams.BLSPubkeyLength]byte) (bool, error) {
-	res, err := v.validatorClient.GetSyncSubcommitteeIndex(ctx, &ethpb.SyncSubcommitteeIndexRequest{
-		PublicKey: pubKey[:],
-		Slot:      slot,
-	})
-	if err != nil {
-		return false, err
-	}
-
-	for _, index := range res.Indices {
-		subCommitteeSize := params.BeaconConfig().SyncCommitteeSize / params.BeaconConfig().SyncCommitteeSubnetCount
-		subnet := uint64(index) / subCommitteeSize
-		sig, err := v.signSyncSelectionData(ctx, pubKey, subnet, slot)
-		if err != nil {
-			return false, err
-		}
-		isAggregator, err := altair.IsSyncCommitteeAggregator(sig)
-		if err != nil {
-			return false, err
-		}
-		if isAggregator {
-			return true, nil
-		}
-	}
-
-	return false, nil
-}
-
 // UpdateDomainDataCaches by making calls for all of the possible domain data. These can change when
 // the fork version changes which can happen once per epoch. Although changing for the fork version
 // is very rare, a validator should check these data every epoch to be sure the validator is
 // participating on the correct fork version.
-func (v *validator) UpdateDomainDataCaches(ctx context.Context, slot types.Slot) {
+func (v *validator) UpdateDomainDataCaches(ctx context.Context, slot primitives.Slot) {
+	ctx, span := trace.StartSpan(ctx, "validator.UpdateDomainDataCaches")
+	defer span.End()
+
 	for _, d := range [][]byte{
 		params.BeaconConfig().DomainRandao[:],
 		params.BeaconConfig().DomainBeaconAttester[:],
 		params.BeaconConfig().DomainBeaconProposer[:],
 		params.BeaconConfig().DomainSelectionProof[:],
 		params.BeaconConfig().DomainAggregateAndProof[:],
+		params.BeaconConfig().DomainSyncCommittee[:],
+		params.BeaconConfig().DomainSyncCommitteeSelectionProof[:],
+		params.BeaconConfig().DomainContributionAndProof[:],
+		params.BeaconConfig().DomainProposerPreferences[:],
 	} {
 		_, err := v.domainData(ctx, slots.ToEpoch(slot), d)
 		if err != nil {
@@ -836,41 +622,11 @@ func (v *validator) UpdateDomainDataCaches(ctx context.Context, slot types.Slot)
 	}
 }
 
-// AllValidatorsAreExited informs whether all validators have already exited.
-func (v *validator) AllValidatorsAreExited(ctx context.Context) (bool, error) {
-	validatingKeys, err := v.keyManager.FetchValidatingPublicKeys(ctx)
-	if err != nil {
-		return false, errors.Wrap(err, "could not fetch validating keys")
-	}
-	if len(validatingKeys) == 0 {
-		return false, nil
-	}
-	var publicKeys [][]byte
-	for _, key := range validatingKeys {
-		copyKey := key
-		publicKeys = append(publicKeys, copyKey[:])
-	}
-	request := &ethpb.MultipleValidatorStatusRequest{
-		PublicKeys: publicKeys,
-	}
-	response, err := v.validatorClient.MultipleValidatorStatus(ctx, request)
-	if err != nil {
-		return false, err
-	}
-	if len(response.Statuses) != len(request.PublicKeys) {
-		return false, errors.New("number of status responses did not match number of requested keys")
-	}
-	for _, status := range response.Statuses {
-		if status.Status != ethpb.ValidatorStatus_EXITED {
-			return false, nil
-		}
-	}
-	return true, nil
-}
+func (v *validator) domainData(ctx context.Context, epoch primitives.Epoch, domain []byte) (*ethpb.DomainResponse, error) {
+	ctx, span := trace.StartSpan(ctx, "validator.domainData")
+	defer span.End()
 
-func (v *validator) domainData(ctx context.Context, epoch types.Epoch, domain []byte) (*ethpb.DomainResponse, error) {
-	v.domainDataLock.Lock()
-	defer v.domainDataLock.Unlock()
+	v.domainDataLock.RLock()
 
 	req := &ethpb.DomainRequest{
 		Epoch:  epoch,
@@ -880,107 +636,131 @@ func (v *validator) domainData(ctx context.Context, epoch types.Epoch, domain []
 	key := strings.Join([]string{strconv.FormatUint(uint64(req.Epoch), 10), hex.EncodeToString(req.Domain)}, ",")
 
 	if val, ok := v.domainDataCache.Get(key); ok {
-		return proto.Clone(val.(proto.Message)).(*ethpb.DomainResponse), nil
+		v.domainDataLock.RUnlock()
+		return proto.Clone(val).(*ethpb.DomainResponse), nil
+	}
+	v.domainDataLock.RUnlock()
+
+	// Lock as we are about to perform an expensive request to the beacon node.
+	v.domainDataLock.Lock()
+	defer v.domainDataLock.Unlock()
+
+	// We check the cache again as in the event there are multiple inflight requests for
+	// the same domain data, the cache might have been filled while we were waiting
+	// to acquire the lock.
+	if val, ok := v.domainDataCache.Get(key); ok {
+		return proto.Clone(val).(*ethpb.DomainResponse), nil
 	}
 
 	res, err := v.validatorClient.DomainData(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-
 	v.domainDataCache.Set(key, proto.Clone(res), 1)
 
 	return res, nil
 }
 
-func (v *validator) logDuties(slot types.Slot, duties []*ethpb.DutiesResponse_Duty) {
-	attesterKeys := make([][]string, params.BeaconConfig().SlotsPerEpoch)
-	for i := range attesterKeys {
-		attesterKeys[i] = make([]string, 0)
+// getAttestationData fetches attestation data from the beacon node with caching for Electra.
+// During Electra (pre-Gloas), attestation data is identical for all validators in the same slot
+// (committee index is always 0), so we cache it to avoid redundant beacon node requests.
+func (v *validator) getAttestationData(ctx context.Context, slot primitives.Slot, committeeIndex primitives.CommitteeIndex) (*ethpb.AttestationData, error) {
+	ctx, span := trace.StartSpan(ctx, "validator.getAttestationData")
+	defer span.End()
+
+	epoch := slots.ToEpoch(slot)
+	postElectra := epoch >= params.BeaconConfig().ElectraForkEpoch
+
+	ctx, err := v.withHeadHint(ctx, slot, attestationDueComponent(slot))
+	if err != nil {
+		return nil, fmt.Errorf("attach freshness hint: %w", err)
 	}
-	proposerKeys := make([]string, params.BeaconConfig().SlotsPerEpoch)
-	slotOffset := slot - (slot % params.BeaconConfig().SlotsPerEpoch)
-	var totalAttestingKeys uint64
-	for _, duty := range duties {
-		validatorNotTruncatedKey := fmt.Sprintf("%#x", duty.PublicKey)
-		if v.emitAccountMetrics {
-			ValidatorStatusesGaugeVec.WithLabelValues(validatorNotTruncatedKey).Set(float64(duty.Status))
-		}
 
-		// Only interested in validators who are attesting/proposing.
-		// Note that SLASHING validators will have duties but their results are ignored by the network so we don't bother with them.
-		if duty.Status != ethpb.ValidatorStatus_ACTIVE && duty.Status != ethpb.ValidatorStatus_EXITING {
-			continue
-		}
-
-		validatorKey := fmt.Sprintf("%#x", bytesutil.Trunc(duty.PublicKey))
-		attesterIndex := duty.AttesterSlot - slotOffset
-		if attesterIndex >= params.BeaconConfig().SlotsPerEpoch {
-			log.WithField("duty", duty).Warn("Invalid attester slot")
-		} else {
-			attesterKeys[duty.AttesterSlot-slotOffset] = append(attesterKeys[duty.AttesterSlot-slotOffset], validatorKey)
-			totalAttestingKeys++
-			if v.emitAccountMetrics {
-				ValidatorNextAttestationSlotGaugeVec.WithLabelValues(validatorNotTruncatedKey).Set(float64(duty.AttesterSlot))
-			}
-		}
-
-		for _, proposerSlot := range duty.ProposerSlots {
-			proposerIndex := proposerSlot - slotOffset
-			if proposerIndex >= params.BeaconConfig().SlotsPerEpoch {
-				log.WithField("duty", duty).Warn("Invalid proposer slot")
-			} else {
-				proposerKeys[proposerIndex] = validatorKey
-			}
-			if v.emitAccountMetrics {
-				ValidatorNextProposalSlotGaugeVec.WithLabelValues(validatorNotTruncatedKey).Set(float64(proposerSlot))
-			}
-		}
+	// Pre-Electra: committee index varies per validator.
+	// Post-Gloas: index signals payload status.
+	if !postElectra {
+		return v.validatorClient.AttestationData(ctx, &ethpb.AttestationDataRequest{
+			Slot:           slot,
+			CommitteeIndex: committeeIndex,
+		})
 	}
-	for i := types.Slot(0); i < params.BeaconConfig().SlotsPerEpoch; i++ {
-		startTime := slots.StartTime(v.genesisTime, slotOffset+i)
-		durationTillDuty := (time.Until(startTime) + time.Second).Truncate(time.Second) // Round up to next second.
 
-		if len(attesterKeys[i]) > 0 {
-			attestationLog := log.WithFields(logrus.Fields{
-				"slot":                  slotOffset + i,
-				"slotInEpoch":           (slotOffset + i) % params.BeaconConfig().SlotsPerEpoch,
-				"attesterDutiesAtSlot":  len(attesterKeys[i]),
-				"totalAttestersInEpoch": totalAttestingKeys,
-				"pubKeys":               attesterKeys[i],
-			})
-			if durationTillDuty > 0 {
-				attestationLog = attestationLog.WithField("timeTillDuty", durationTillDuty)
-			}
-			attestationLog.Info("Attestation schedule")
-		}
-		if proposerKeys[i] != "" {
-			proposerLog := log.WithField("slot", slotOffset+i).WithField("pubKey", proposerKeys[i])
-			if durationTillDuty > 0 {
-				proposerLog = proposerLog.WithField("timeTillDuty", durationTillDuty)
-			}
-			proposerLog.Info("Proposal schedule")
-		}
+	// Post Electra: committee index is always 0 or consistent payload status, safe to cache
+	v.cachedAttestationDataLock.RLock()
+	if v.cachedAttestationData != nil && v.cachedAttestationData.Slot == slot {
+		data := v.cachedAttestationData
+		v.cachedAttestationDataLock.RUnlock()
+		return data, nil
 	}
+	v.cachedAttestationDataLock.RUnlock()
+
+	// Cache miss - acquire write lock and fetch
+	v.cachedAttestationDataLock.Lock()
+	defer v.cachedAttestationDataLock.Unlock()
+
+	// Double-check after acquiring write lock (another goroutine may have filled the cache)
+	if v.cachedAttestationData != nil && v.cachedAttestationData.Slot == slot {
+		return v.cachedAttestationData, nil
+	}
+
+	data, err := v.validatorClient.AttestationData(ctx, &ethpb.AttestationDataRequest{
+		Slot:           slot,
+		CommitteeIndex: 0,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	v.cachedAttestationData = data
+
+	return data, nil
 }
 
-func (v *validator) ProposerSettings() *validatorserviceconfig.ProposerSettings {
+// ProposerSettings gets the current proposer settings saved in memory validator
+func (v *validator) ProposerSettings() *proposer.Settings {
+	v.proposerSettingsMu.RLock()
+	defer v.proposerSettingsMu.RUnlock()
 	return v.proposerSettings
 }
 
-func (v *validator) SetProposerSettings(settings *validatorserviceconfig.ProposerSettings) {
-	v.proposerSettings = settings
-}
+// UpdateProposerSettings atomically mutates the proposer settings.
+func (v *validator) UpdateProposerSettings(ctx context.Context, mutate func(*proposer.Settings) (*proposer.Settings, error)) error {
+	ctx, span := trace.StartSpan(ctx, "validator.UpdateProposerSettings")
+	defer span.End()
 
-// PushProposerSettings calls the prepareBeaconProposer RPC to set the fee recipient and also the register validator API if using a custom builder.
-func (v *validator) PushProposerSettings(ctx context.Context, km keymanager.IKeymanager) error {
-	if km == nil {
-		return errors.New("keymanager is nil when calling PrepareBeaconProposer")
+	if v.db == nil {
+		return errors.New("db is not set")
 	}
 
-	deadline := v.SlotDeadline(slots.RoundUpToNearestEpoch(slots.CurrentSlot(v.genesisTime)))
-	ctx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
+	v.proposerSettingsMu.Lock()
+	defer v.proposerSettingsMu.Unlock()
+
+	next, err := mutate(v.proposerSettings.Clone())
+	if err != nil {
+		return fmt.Errorf("mutate proposer settings: %w", err)
+	}
+	if next == nil {
+		return nil
+	}
+
+	if err := v.db.SaveProposerSettings(ctx, next); err != nil {
+		return fmt.Errorf("save proposer settings: %w", err)
+	}
+
+	v.proposerSettings = next
+	return nil
+}
+
+// PushProposerSettings pushes proposer and builder preferences plus, pre-Gloas,
+// the fee recipient (PrepareBeaconProposer) and v1 builder registrations.
+func (v *validator) PushProposerSettings(ctx context.Context, slot primitives.Slot, forceFullPush bool) error {
+	ctx, span := trace.StartSpan(ctx, "validator.PushProposerSettings")
+	defer span.End()
+
+	km, err := v.Keymanager()
+	if err != nil {
+		return err
+	}
 
 	pubkeys, err := km.FetchValidatingPublicKeys(ctx)
 	if err != nil {
@@ -990,19 +770,31 @@ func (v *validator) PushProposerSettings(ctx context.Context, km keymanager.IKey
 		log.Info("No imported public keys. Skipping prepare proposer routine")
 		return nil
 	}
-	proposerReqs, err := v.buildPrepProposerReqs(ctx, pubkeys)
-	if err != nil {
+	// Both paths depend on the status cache: duties filter against it every epoch.
+	if err := v.refreshStatusCache(ctx, pubkeys, slot); err != nil {
 		return err
 	}
+
+	currentEpoch := slots.ToEpoch(slot)
+	connGen := v.connGeneration()
+
+	// Post-Gloas, preferences fully replace fee-recipient prep and v1 registrations.
+	if currentEpoch >= params.BeaconConfig().GloasForkEpoch {
+		v.upgradeProposerSettingsToV2(ctx)
+		v.pushPreferences(ctx, km, slot, connGen, forceFullPush)
+		return nil
+	}
+	return v.pushPreGloasSettings(ctx, km, slot, connGen, forceFullPush)
+}
+
+// pushPreGloasSettings pushes fee recipients (PrepareBeaconProposer) and v1
+// builder registrations, plus Gloas preferences once the fork is an epoch away.
+func (v *validator) pushPreGloasSettings(ctx context.Context, km keymanager.IKeymanager, slot primitives.Slot, connGen uint64, forceFullPush bool) error {
+	filteredKeys := v.activeKeysFromCache(slot)
+	proposerReqs := v.buildProposerSettingsRequests(filteredKeys)
 	if len(proposerReqs) == 0 {
 		log.Warnf("Could not locate valid validator indices. Skipping prepare proposer routine")
 		return nil
-	}
-	if len(proposerReqs) != len(pubkeys) {
-		log.WithFields(logrus.Fields{
-			"pubkeysCount": len(pubkeys),
-			"reqCount":     len(proposerReqs),
-		}).Debugln("Prepare proposer request did not success with all pubkeys")
 	}
 	if _, err := v.validatorClient.PrepareBeaconProposer(ctx, &ethpb.PrepareBeaconProposerRequest{
 		Recipients: proposerReqs,
@@ -1010,98 +802,809 @@ func (v *validator) PushProposerSettings(ctx context.Context, km keymanager.IKey
 		return err
 	}
 
-	signedRegReqs, err := v.buildSignedRegReqs(ctx, pubkeys, km.Sign)
+	v.pushRegistrations(ctx, km, filteredKeys, slot, connGen, forceFullPush)
+
+	// The last pre-Gloas epoch already prepares the fork's preferences.
+	if shouldPushGloasPreferences(slots.ToEpoch(slot)) {
+		v.pushPreferences(ctx, km, slot, connGen, forceFullPush)
+	}
+	return nil
+}
+
+// pushRegistrations submits v1 builder registrations. A host switch or
+// forceFullPush re-pushes all; the kind retries until confirmed.
+func (v *validator) pushRegistrations(ctx context.Context, km keymanager.IKeymanager, filteredKeys [][fieldparams.BLSPubkeyLength]byte, slot primitives.Slot, connGen uint64, forceFullPush bool) {
+	regsChanged := v.connTracker.changed(registrationsPush, connGen)
+	if regsChanged {
+		log.WithField("connGeneration", connGen).Debug("Forcing validator registrations re-push after beacon connection change")
+	}
+	signedRegReqs := v.buildSignedRegReqs(ctx, filteredKeys, km.Sign, slot, forceFullPush || regsChanged)
+	if len(signedRegReqs) > 0 {
+		go func() {
+			if err := SubmitValidatorRegistrations(ctx, v.validatorClient, signedRegReqs, v.validatorsRegBatchSize); err != nil {
+				log.WithError(errors.Wrap(ErrBuilderValidatorRegistration, err.Error())).Warn("Failed to register validator on builder")
+				return
+			}
+			v.connTracker.confirm(registrationsPush, connGen)
+		}()
+	} else {
+		// A forced build includes every builder-enabled key, so an empty build
+		// means the new host is not missing any registration.
+		v.connTracker.confirm(registrationsPush, connGen)
+	}
+}
+
+// shouldPushGloasPreferences reports whether Gloas preferences are pushed at
+// epoch: from one epoch before the fork, so they are in place when it activates.
+func shouldPushGloasPreferences(epoch primitives.Epoch) bool {
+	return epoch+1 >= params.BeaconConfig().GloasForkEpoch
+}
+
+// pushPreferences submits not-yet-pushed proposer and builder preferences. A
+// host switch or forceFullPush re-pushes all; each kind retries until confirmed.
+func (v *validator) pushPreferences(ctx context.Context, km keymanager.IKeymanager, slot primitives.Slot, connGen uint64, forceFullPush bool) {
+	// Legacy content only survives pre-fork (Gloas scrubs it), so this warns
+	// while there is still time to reconfigure.
+	if ps := v.ProposerSettings(); ps.HasLegacyBuilderContent() && slots.IsEpochStart(slot) {
+		log.Warn("Proposer settings contain v1 builder fields, which do not apply to gloas; proposer preferences are prepared with defaults. Configure builders via v2 proposer settings.")
+	}
+
+	prefsChanged := v.connTracker.changed(proposerPrefsPush, connGen)
+	builderPrefsChanged := v.connTracker.changed(builderPrefsPush, connGen)
+	if prefsChanged {
+		log.WithField("connGeneration", connGen).Debug("Forcing proposer preferences re-push after beacon connection change")
+	}
+	if builderPrefsChanged {
+		log.WithField("connGeneration", connGen).Debug("Forcing builder preferences re-push after beacon connection change")
+	}
+
+	if prefs := v.buildProposerPreferences(ctx, km, slot, forceFullPush || prefsChanged); len(prefs) > 0 {
+		submitAfterDelay(func(ctx context.Context) {
+			if v.submitProposerPreferenceBatch(ctx, prefs) {
+				v.connTracker.confirm(proposerPrefsPush, connGen)
+			}
+		})
+	} else {
+		// Nothing was reserved in the dedup cache, so there is no suppressed
+		// batch to retry; safe to consume the switch signal.
+		v.connTracker.confirm(proposerPrefsPush, connGen)
+	}
+
+	if entries := v.warmBuilderRequestAuths(ctx, km, slot, forceFullPush || builderPrefsChanged); len(entries) > 0 {
+		submitAfterDelay(func(ctx context.Context) {
+			if v.submitBuilderPreferenceBatch(ctx, entries) {
+				v.connTracker.confirm(builderPrefsPush, connGen)
+			}
+		})
+	} else {
+		// No suppressed batch to retry; safe to consume the switch signal.
+		v.connTracker.confirm(builderPrefsPush, connGen)
+	}
+}
+
+// EnsureEventStream reconciles the event stream with the current beacon host:
+// it starts the stream in a new goroutine when it is not running, replaces it
+// when the connection switched hosts since it was bound, and is a synchronous
+// no-op otherwise. Called every slot tick.
+func (v *validator) EnsureEventStream(ctx context.Context, topics []string) {
+	gen := v.connGeneration()
+	running := v.EventStreamIsRunning()
+	if running && !v.connTracker.changed(eventStreamBind, gen) {
+		return
+	}
+	reason := "stream not running"
+	if running {
+		reason = "beacon host switched"
+	}
+	v.connTracker.confirm(eventStreamBind, gen)
+	log.WithFields(logrus.Fields{
+		"topics": topics,
+		"reason": reason,
+	}).Info("Starting event stream")
+	go v.validatorClient.StartEventStream(ctx, topics, v.eventsChannel)
+}
+
+func (v *validator) ProcessEvent(ctx context.Context, event *eventClient.Event) {
+	if event == nil || event.Data == nil {
+		log.Warn("Received empty event")
+		return
+	}
+
+	switch event.Type {
+	case eventClient.EventError:
+		log.Error(string(event.Data))
+	case eventClient.EventConnectionError:
+		log.WithError(errors.New(string(event.Data))).Error("Event stream interrupted")
+	case eventClient.EventHead:
+		head := &structs.HeadEvent{}
+		if err := json.Unmarshal(event.Data, head); err != nil {
+			log.WithError(err).Error("Failed to unmarshal head Event into JSON")
+		}
+
+		uintSlot, err := strconv.ParseUint(head.Slot, 10, 64)
+		if err != nil {
+			log.WithError(err).Error("Failed to parse slot")
+			return
+		}
+
+		slot := primitives.Slot(uintSlot)
+
+		sinceSlotStartTime, err := v.sinceSlotStartTime(slot)
+		if err != nil {
+			log.WithError(err).WithField("slot", slot).Error("Failed to compute time since slot start")
+		}
+
+		fields := logrus.Fields{
+			"slot":                      head.Slot,
+			"sinceSlotStartTime":        sinceSlotStartTime,
+			"previousDutyDependentRoot": trim(head.PreviousDutyDependentRoot),
+			"currentDutyDependentRoot":  trim(head.CurrentDutyDependentRoot),
+			"version":                   "1",
+		}
+
+		if head.Block != "" {
+			fields["blockRoot"] = trim(head.Block)
+		}
+
+		log.WithFields(fields).Debug("Received head event")
+
+		v.setHighestSlot(slot)
+
+		// Update the head tracker. The v1 event announces no payload status.
+		if err := v.head.update(slot, head.Block, api.PayloadStatusUnknown); err != nil {
+			log.WithError(err).Error("Failed to record head event block root")
+		}
+
+		if !v.disableDutiesPolling {
+			if err := v.checkDependentRoots(ctx, head.PreviousDutyDependentRoot, head.CurrentDutyDependentRoot); err != nil {
+				log.WithError(err).Error("Failed to check dependent roots")
+			}
+		}
+	case eventClient.EventHeadV2:
+		head := &structs.HeadEventV2{}
+		if err := json.Unmarshal(event.Data, head); err != nil {
+			log.WithError(err).Error("Failed to unmarshal head_v2 event into JSON")
+			return
+		}
+		if head.Data == nil {
+			log.Error("Received head_v2 event with no data")
+			return
+		}
+
+		uintSlot, err := strconv.ParseUint(head.Data.Slot, 10, 64)
+		if err != nil {
+			log.WithError(err).Error("Failed to parse slot")
+			return
+		}
+		slot := primitives.Slot(uintSlot)
+
+		sinceSlotStartTime, err := v.sinceSlotStartTime(slot)
+		if err != nil {
+			log.WithError(err).WithField("slot", slot).Error("Failed to compute time since slot start")
+		}
+
+		log.WithFields(logrus.Fields{
+			"slot":                      head.Data.Slot,
+			"sinceSlotStartTime":        sinceSlotStartTime,
+			"blockRoot":                 trim(head.Data.Block),
+			"payloadStatus":             head.Data.PayloadStatus,
+			"currentEpochDependentRoot": trim(head.Data.CurrentEpochDependentRoot),
+			"nextEpochDependentRoot":    trim(head.Data.NextEpochDependentRoot),
+			"version":                   "2",
+		}).Debug("Received head event")
+
+		v.setHighestSlot(slot)
+
+		// Update the head tracker
+		if err := v.head.update(slot, head.Data.Block, api.PayloadStatus(head.Data.PayloadStatus)); err != nil {
+			log.WithError(err).Error("Failed to record head event block root")
+		}
+
+		if !v.disableDutiesPolling {
+			if err := v.checkDependentRoots(ctx, head.Data.CurrentEpochDependentRoot, head.Data.NextEpochDependentRoot); err != nil {
+				log.WithError(err).Error("Failed to check dependent roots")
+			}
+		}
+	case eventClient.EventExecutionPayloadAvailable:
+		payloadEvent := &structs.ExecutionPayloadAvailableEvent{}
+		if err := json.Unmarshal(event.Data, payloadEvent); err != nil {
+			log.WithError(err).Error("Failed to unmarshal execution payload event into JSON")
+			return
+		}
+		uintSlot, err := strconv.ParseUint(payloadEvent.Slot, 10, 64)
+		if err != nil {
+			log.WithError(err).Error("Failed to parse execution payload event slot")
+			return
+		}
+
+		root, err := decodePayloadBlockRoot(payloadEvent.BlockRoot)
+		if err != nil {
+			log.WithError(err).Error("Failed to decode execution payload event block root")
+		}
+
+		v.payloadAvailability.notify(primitives.Slot(uintSlot), root)
+	default:
+		// just keep going and log the error
+		log.WithField("type", event.Type).WithField("data", string(event.Data)).Warn("Received an unknown event")
+	}
+}
+
+func (v *validator) EventStreamIsRunning() bool {
+	return v.validatorClient.EventStreamIsRunning()
+}
+
+// trim shortens a string (e.g. a hex-encoded root like "0x9927a089f167...") to
+// its first 14 characters.
+func trim(s string) string {
+	const maxLen = 14 // "0x" + 12 hex characters (6 bytes).
+	if len(s) <= maxLen {
+		return s
+	}
+
+	return s[:maxLen]
+}
+
+func (v *validator) Host() string {
+	return v.validatorClient.Host()
+}
+
+func (v *validator) EnsureReady(ctx context.Context) bool {
+	return v.validatorClient.EnsureReady(ctx)
+}
+
+// refreshStatusCache repopulates the validator status cache at epoch start or
+// when the cached key set has drifted from the keymanager's.
+func (v *validator) refreshStatusCache(ctx context.Context, pubkeys [][fieldparams.BLSPubkeyLength]byte, slot primitives.Slot) error {
+	ctx, span := trace.StartSpan(ctx, "validator.refreshStatusCache")
+	defer span.End()
+	if len(pubkeys) == 0 {
+		return nil
+	}
+	if slots.IsEpochStart(slot) || len(v.statusCache()) != len(pubkeys) {
+		if err := v.updateValidatorStatusCache(ctx, pubkeys); err != nil {
+			return errors.Wrap(err, "failed to update validator status cache")
+		}
+	}
+	return nil
+}
+
+// activeKeysFromCache returns the cached keys active for duties at the slot's epoch.
+func (v *validator) activeKeysFromCache(slot primitives.Slot) [][fieldparams.BLSPubkeyLength]byte {
+	currEpoch := slots.ToEpoch(slot)
+	filteredKeys := make([][fieldparams.BLSPubkeyLength]byte, 0)
+	for k, s := range v.statusCache() {
+		if isActiveForDuties(s.status, currEpoch) {
+			filteredKeys = append(filteredKeys, k)
+		} else {
+			log.WithFields(logrus.Fields{
+				"pubkey": hexutil.Encode(s.publicKey),
+				"status": s.status.Status.String(),
+			}).Debugf("Skipping non-active status key.")
+		}
+	}
+	return filteredKeys
+}
+
+// updateValidatorStatusCache updates the validator statuses cache, a map of keys currently used by the validator client
+func (v *validator) updateValidatorStatusCache(ctx context.Context, pubkeys [][fieldparams.BLSPubkeyLength]byte) error {
+	if len(pubkeys) == 0 {
+		v.pubkeyToStatusLock.Lock()
+		v.pubkeyToStatus = make(map[[fieldparams.BLSPubkeyLength]byte]*validatorStatus, 0)
+		v.pubkeyToStatusLock.Unlock()
+		return nil
+	}
+	statusRequestKeys := make([][]byte, 0)
+	for _, k := range pubkeys {
+		statusRequestKeys = append(statusRequestKeys, k[:])
+	}
+	resp, err := v.validatorClient.MultipleValidatorStatus(ctx, &ethpb.MultipleValidatorStatusRequest{
+		PublicKeys: statusRequestKeys,
+	})
 	if err != nil {
 		return err
 	}
-	if err := SubmitValidatorRegistrations(ctx, v.validatorClient, signedRegReqs); err != nil {
-		return errors.Wrap(ErrBuilderValidatorRegistration, err.Error())
+	if resp == nil {
+		return errors.New("response is nil")
 	}
+	if len(resp.Statuses) != len(resp.PublicKeys) {
+		return fmt.Errorf("expected %d pubkeys in status, received %d", len(resp.Statuses), len(resp.PublicKeys))
+	}
+	if len(resp.Statuses) != len(resp.Indices) {
+		return fmt.Errorf("expected %d indices in status, received %d", len(resp.Statuses), len(resp.Indices))
+	}
+
+	pubkeyToStatus := make(map[[fieldparams.BLSPubkeyLength]byte]*validatorStatus, len(resp.Statuses))
+	for i, s := range resp.Statuses {
+		pubkeyToStatus[bytesutil.ToBytes48(resp.PublicKeys[i])] = &validatorStatus{
+			publicKey: resp.PublicKeys[i],
+			status:    s,
+			index:     resp.Indices[i],
+		}
+	}
+	v.pubkeyToStatusLock.Lock()
+	v.pubkeyToStatus = pubkeyToStatus
+	v.pubkeyToStatusLock.Unlock()
 
 	return nil
 }
 
-func (v *validator) buildPrepProposerReqs(ctx context.Context, pubkeys [][fieldparams.BLSPubkeyLength]byte) ([]*ethpb.PrepareBeaconProposerRequest_FeeRecipientContainer, error) {
+// buildProposerSettingsRequests builds both PrepareBeaconProposer requests and,
+// post-Gloas, signed proposer preferences from the same validator settings.
+func (v *validator) buildProposerSettingsRequests(
+	activePubkeys [][fieldparams.BLSPubkeyLength]byte,
+) []*ethpb.PrepareBeaconProposerRequest_FeeRecipientContainer {
 	var prepareProposerReqs []*ethpb.PrepareBeaconProposerRequest_FeeRecipientContainer
-
-	for _, k := range pubkeys {
-		validatorIndex, ok := v.pubkeyToValidatorIndex[k]
-		// Get validator index from RPC server if not found.
+	ps := v.ProposerSettings()
+	statuses := v.statusCache()
+	for _, k := range activePubkeys {
+		s, ok := statuses[k]
 		if !ok {
-			i, ok, err := v.validatorIndex(ctx, k)
-			if err != nil {
-				return nil, err
-			}
-			if !ok { // Nothing we can do if RPC server doesn't have validator index.
-				continue
-			}
-			validatorIndex = i
-			v.pubkeyToValidatorIndex[k] = i
+			continue
 		}
+
 		feeRecipient := common.HexToAddress(params.BeaconConfig().EthBurnAddressHex)
-		if v.ProposerSettings().DefaultConfig != nil {
-			feeRecipient = v.ProposerSettings().DefaultConfig.FeeRecipient // Use cli config for fee recipient.
+		if ps != nil && ps.DefaultConfig != nil && ps.DefaultConfig.FeeRecipientConfig != nil {
+			feeRecipient = ps.DefaultConfig.FeeRecipientConfig.FeeRecipient
 		}
-		if v.ProposerSettings().ProposeConfig != nil {
-			config, ok := v.ProposerSettings().ProposeConfig[k]
-			if ok && config != nil {
-				feeRecipient = config.FeeRecipient // Use file config for fee recipient.
+		if ps != nil && ps.ProposeConfig != nil {
+			if config, ok := ps.ProposeConfig[k]; ok && config != nil && config.FeeRecipientConfig != nil {
+				feeRecipient = config.FeeRecipientConfig.FeeRecipient
 			}
 		}
+
 		prepareProposerReqs = append(prepareProposerReqs, &ethpb.PrepareBeaconProposerRequest_FeeRecipientContainer{
-			ValidatorIndex: validatorIndex,
+			ValidatorIndex: s.index,
 			FeeRecipient:   feeRecipient[:],
 		})
-		if hexutil.Encode(feeRecipient.Bytes()) == params.BeaconConfig().EthBurnAddressHex {
-			log.WithFields(logrus.Fields{
-				"validatorIndex": validatorIndex,
-				"feeRecipient":   feeRecipient,
-			}).Warn("Fee recipient is burn address")
-		}
 	}
-	return prepareProposerReqs, nil
+	return prepareProposerReqs
 }
 
-func (v *validator) buildSignedRegReqs(ctx context.Context, pubkeys [][fieldparams.BLSPubkeyLength]byte, signer iface.SigningFunc) ([]*ethpb.SignedValidatorRegistrationV1, error) {
-	var signedValRegRegs []*ethpb.SignedValidatorRegistrationV1
+// upgradeProposerSettingsToV2 is idempotent post-fork cleanup: it scrubs dead v1
+// builder content transactionally; callers gate on gloas-active.
+func (v *validator) upgradeProposerSettingsToV2(ctx context.Context) {
+	err := v.UpdateProposerSettings(ctx, func(ps *proposer.Settings) (*proposer.Settings, error) {
+		if !ps.UpgradeToV2() {
+			return nil, nil
+		}
+		return ps, nil
+	})
+	if err != nil {
+		log.WithError(err).Warn("Failed to persist v1->v2 proposer settings upgrade")
+	}
+}
 
-	for i, k := range pubkeys {
-		feeRecipient := common.HexToAddress(params.BeaconConfig().EthBurnAddressHex)
-		gasLimit := params.BeaconConfig().DefaultBuilderGasLimit
-		enabled := false
-		if v.ProposerSettings().DefaultConfig != nil {
-			feeRecipient = v.ProposerSettings().DefaultConfig.FeeRecipient // Use cli config for fee recipient.
-			config := v.ProposerSettings().DefaultConfig.BuilderConfig
-			if config != nil && config.Enabled {
-				gasLimit = uint64(config.GasLimit) // Use cli config for gas limit.
-				enabled = true
-			}
+// submitAfterDelay runs submit half a slot from now, giving the beacon node
+// time to process the current slot's block, detached from the caller's context.
+func submitAfterDelay(submit func(ctx context.Context)) {
+	delay := params.BeaconConfig().SlotDuration() / 2
+	time.AfterFunc(delay, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), delay)
+		defer cancel()
+		submit(ctx)
+	})
+}
+
+// prefEpochBounds returns epoch's first slot and the mid-epoch slot from which
+// both proposer and builder next-epoch preferences are submitted.
+func prefEpochBounds(epoch primitives.Epoch) (epochStart, midEpoch primitives.Slot, err error) {
+	epochStart, err = slots.EpochStart(epoch)
+	if err != nil {
+		return 0, 0, err
+	}
+	return epochStart, epochStart + params.BeaconConfig().SlotsPerEpoch/2, nil
+}
+
+// buildProposerPreferences signs preferences for upcoming proposal slots not yet
+// submitted; force clears the dedup cache (reorg duty change, runner restart).
+func (v *validator) buildProposerPreferences(
+	ctx context.Context,
+	km keymanager.IKeymanager,
+	slot primitives.Slot,
+	force bool,
+) []*ethpb.SignedProposerPreferences {
+	currentEpoch := slots.ToEpoch(slot)
+	gloasEpoch := params.BeaconConfig().GloasForkEpoch
+	if !shouldPushGloasPreferences(currentEpoch) {
+		return nil
+	}
+	epochStart, midEpoch, err := prefEpochBounds(currentEpoch)
+	if err != nil {
+		return nil
+	}
+
+	v.submittedPrefSlots.prune(force, epochStart)
+
+	snap := v.duties.snapshot()
+	if !snap.isInitialized() {
+		return nil
+	}
+
+	var signedPrefs []*ethpb.SignedProposerPreferences
+
+	// Per Gloas spec, dependent_root for a proposal in epoch E is the duty
+	// dependent root the beacon node uses to compute proposer duties for E:
+	//   - proposal in current epoch  → previous_duty_dependent_root
+	//   - proposal in next epoch     → current_duty_dependent_root
+	prevDepRoot, currDepRoot := v.duties.dependentRoots()
+
+	currentDuties := snap.currentDuties()
+	nextDuties := snap.nextDuties()
+
+	var currentProposerCount, nextProposerCount int
+	for _, d := range currentDuties {
+		currentProposerCount += len(d.ProposerSlots)
+	}
+	for _, d := range nextDuties {
+		nextProposerCount += len(d.ProposerSlots)
+	}
+
+	// Current-epoch: submit after first slot of epoch to avoid stale state.
+	// force bypasses the timing gate for reorg resubmission.
+	if currentEpoch >= gloasEpoch && (force || slot > epochStart) {
+		signedPrefs = append(signedPrefs, v.processProposerDuties(ctx, km, currentDuties, slot, prevDepRoot, false)...)
+	}
+
+	// Next-epoch: submit at or after mid-epoch. The gate is not bypassed
+	// by force because the beacon node may not have the next-epoch state ready.
+	if slot >= midEpoch {
+		signedPrefs = append(signedPrefs, v.processProposerDuties(ctx, km, nextDuties, slot, currDepRoot, true)...)
+	}
+
+	log.WithFields(logrus.Fields{
+		"slot":                 slot,
+		"epoch":                currentEpoch,
+		"epochStart":           epochStart,
+		"midEpoch":             midEpoch,
+		"currentProposerSlots": currentProposerCount,
+		"nextProposerSlots":    nextProposerCount,
+		"prefsBuilt":           len(signedPrefs),
+		"alreadySubmitted":     v.submittedPrefSlots.count(),
+	}).Debug("Build proposer preferences result")
+	return signedPrefs
+}
+
+// processProposerDuties signs proposer preferences for the given duties and
+// records the slots submitted, returning the signed preferences. Signing
+// failures are aggregated into a single warning carrying the first error.
+func (v *validator) processProposerDuties(
+	ctx context.Context,
+	km keymanager.IKeymanager,
+	duties iter.Seq2[pubkey, *ethpb.ValidatorDuty],
+	slot primitives.Slot,
+	dependentRoot []byte,
+	isNextEpoch bool,
+) []*ethpb.SignedProposerPreferences {
+	if len(dependentRoot) != fieldparams.RootLength {
+		return nil
+	}
+
+	var signedPrefs []*ethpb.SignedProposerPreferences
+	var sigFailCount int
+	var firstErr error
+	for pk, duty := range duties {
+		if len(duty.ProposerSlots) == 0 {
+			continue
 		}
-		if v.ProposerSettings().ProposeConfig != nil {
-			config, ok := v.ProposerSettings().ProposeConfig[k]
-			if ok && config != nil {
-				feeRecipient = config.FeeRecipient // Use file config for fee recipient.
-				builderConfig := config.BuilderConfig
-				if builderConfig != nil {
-					if builderConfig.Enabled {
-						gasLimit = uint64(builderConfig.GasLimit) // Use file config for gas limit.
-						enabled = true
-					} else {
-						enabled = false // Custom config can disable validator from register.
-					}
+		if duty.Status != ethpb.ValidatorStatus_ACTIVE && duty.Status != ethpb.ValidatorStatus_EXITING {
+			continue
+		}
+
+		for _, proposalSlot := range duty.ProposerSlots {
+			// Skip slots that have passed or are too close. Preferences are
+			// submitted at mid-slot, so the proposer needs to be at least 1
+			// full slot away for the beacon node to receive them in time.
+			if !isNextEpoch && proposalSlot <= slot+1 {
+				continue
+			}
+			if !v.submittedPrefSlots.reserve(proposalSlot) {
+				continue
+			}
+
+			// Keyed on the proposal slot's own epoch, the duty store can hold next-epoch duties as current in the last slot of an epoch.
+			feeRecipient, gasLimit := v.proposerConfigForKey(pk, slots.ToEpoch(proposalSlot))
+			pref := &ethpb.ProposerPreferences{
+				DependentRoot:  dependentRoot,
+				ProposalSlot:   proposalSlot,
+				ValidatorIndex: duty.ValidatorIndex,
+				FeeRecipient:   feeRecipient[:],
+				TargetGasLimit: gasLimit,
+			}
+			signedPref, err := v.signProposerPreferences(ctx, km, pk, pref)
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
 				}
+				sigFailCount++
+				v.submittedPrefSlots.release(proposalSlot)
+				continue
+			}
+			signedPrefs = append(signedPrefs, signedPref)
+		}
+	}
+	if sigFailCount > 0 {
+		log.WithError(firstErr).WithField("count", sigFailCount).Warn("Failed to sign proposer preferences")
+	}
+	return signedPrefs
+}
+
+// releasePrefSlots un-reserves the slots of a batch whose submission failed so
+// a later build retries them.
+func (v *validator) releasePrefSlots(prefs []*ethpb.SignedProposerPreferences) {
+	released := make([]primitives.Slot, len(prefs))
+	for i, p := range prefs {
+		released[i] = p.Message.ProposalSlot
+	}
+	v.submittedPrefSlots.release(released...)
+	log.WithField("proposalSlots", released).Debug("Released proposer preference reservations for retry")
+}
+
+func (v *validator) proposerConfigForKey(pk pubkey, epoch primitives.Epoch) (common.Address, uint64) {
+	feeRecipient := common.HexToAddress(params.BeaconConfig().EthBurnAddressHex)
+	ps := v.ProposerSettings()
+	gasLimit := uint64(ps.TargetGasLimit(pk, epoch))
+	if ps == nil {
+		return feeRecipient, gasLimit
+	}
+	if ps.DefaultConfig != nil && ps.DefaultConfig.FeeRecipientConfig != nil {
+		feeRecipient = ps.DefaultConfig.FeeRecipientConfig.FeeRecipient
+	}
+	if ps.ProposeConfig != nil {
+		if config, ok := ps.ProposeConfig[pk]; ok && config != nil && config.FeeRecipientConfig != nil {
+			feeRecipient = config.FeeRecipientConfig.FeeRecipient
+		}
+	}
+	return feeRecipient, gasLimit
+}
+
+// builderTarget is one resolved builder for a proposer: a URL plus the
+// preferences to submit for it, with per-entry overrides already applied.
+type builderTarget struct {
+	url         string
+	authData    []byte
+	pubkeys     [][]byte
+	maxPayment  uint64
+	minBid      *uint64
+	boostFactor *uint64
+}
+
+// builderTargets resolves bc's builder list, entries override config-level fallbacks.
+func builderTargets(bc *proposer.BuilderConfig) []builderTarget {
+	if bc == nil {
+		return nil
+	}
+	fbMax := uint64(bc.EffectiveMaxExecutionPayment())
+	fbMin := uint64Ptr(bc.MinBid)
+	fbBoost := uint64Ptr(bc.BuilderBoostFactor)
+
+	targets := make([]builderTarget, 0, len(bc.Builders))
+	seen := make(map[proposer.EntryIdentity]bool, len(bc.Builders))
+	for _, e := range bc.Builders {
+		if e == nil || e.URL == "" {
+			continue
+		}
+		// One request per entry: entries may share a url with different auth_data.
+		if seen[e.Identity()] {
+			continue
+		}
+		seen[e.Identity()] = true
+		t := builderTarget{url: e.URL, authData: e.EffectiveAuthData(), pubkeys: e.Pubkeys, maxPayment: fbMax, minBid: fbMin, boostFactor: fbBoost}
+		if e.MaxExecutionPayment != nil {
+			t.maxPayment = uint64(*e.MaxExecutionPayment)
+		}
+		if e.MinBid != nil {
+			t.minBid = uint64Ptr(e.MinBid)
+		}
+		if e.BuilderBoostFactor != nil {
+			t.boostFactor = uint64Ptr(e.BuilderBoostFactor)
+		}
+		targets = append(targets, t)
+	}
+	return targets
+}
+
+func uint64Ptr(v *validatortypes.Uint64) *uint64 {
+	if v == nil {
+		return nil
+	}
+	u := uint64(*v)
+	return &u
+}
+
+// warmBuilderRequestAuths pre-signs builder request auths for upcoming proposal slots and
+// returns the not-yet-submitted preference entries; force clears the dedup cache.
+func (v *validator) warmBuilderRequestAuths(ctx context.Context, km keymanager.IKeymanager, slot primitives.Slot, force bool) []*ethpb.BuilderPreferencesEntry {
+	currentEpoch := slots.ToEpoch(slot)
+	gloasEpoch := params.BeaconConfig().GloasForkEpoch
+	if !shouldPushGloasPreferences(currentEpoch) {
+		return nil
+	}
+	snap := v.duties.snapshot()
+	if !snap.isInitialized() {
+		return nil
+	}
+
+	epochStart, midEpoch, err := prefEpochBounds(currentEpoch)
+	if err != nil {
+		return nil
+	}
+
+	// The dedup cache mirrors per-connection server state, so force resets it;
+	// cached signatures survive reconnects and only expire as their slots pass.
+	v.submittedBuilderPrefSlots.prune(force, epochStart)
+	v.pruneSignedBuilderRequestAuths(slot)
+
+	var entries []*ethpb.BuilderPreferencesEntry
+	// Current-epoch: submit after first slot of epoch to avoid stale state.
+	if currentEpoch >= gloasEpoch && (force || slot > epochStart) {
+		entries = v.warmBuilderRequestAuthsForDuties(ctx, km, slot, snap.currentDuties())
+	}
+	// Next-epoch gate is not bypassed by force; the beacon node may not have
+	// the next-epoch state ready.
+	if slot >= midEpoch {
+		entries = append(entries, v.warmBuilderRequestAuthsForDuties(ctx, km, slot, snap.nextDuties())...)
+	}
+	return entries
+}
+
+func (v *validator) warmBuilderRequestAuthsForDuties(ctx context.Context, km keymanager.IKeymanager, slot primitives.Slot, duties iter.Seq2[pubkey, *ethpb.ValidatorDuty]) []*ethpb.BuilderPreferencesEntry {
+	ps := v.ProposerSettings()
+	if ps == nil {
+		return nil
+	}
+	var entries []*ethpb.BuilderPreferencesEntry
+	for pk, duty := range duties {
+		targets := builderTargets(ps.EffectiveBuilderConfig(pk))
+		if len(targets) == 0 {
+			continue
+		}
+		for _, proposalSlot := range duty.ProposerSlots {
+			if proposalSlot <= slot {
+				continue
+			}
+			if !v.submittedBuilderPrefSlots.reserve(proposalSlot) {
+				continue
+			}
+			added := false
+			for _, t := range targets {
+				signed, err := v.signBuilderRequestAuthCached(ctx, km, pk, t.authData, proposalSlot)
+				if err != nil {
+					log.WithError(err).Warn("Failed to sign builder request auth")
+					continue
+				}
+				entries = append(entries, &ethpb.BuilderPreferencesEntry{
+					ProposerPubkey:      pk[:],
+					Url:                 []byte(t.url),
+					Auth:                signed,
+					MaxExecutionPayment: primitives.Gwei(t.maxPayment),
+				})
+				added = true
+			}
+			if !added {
+				v.submittedBuilderPrefSlots.release(proposalSlot)
 			}
 		}
+	}
+	return entries
+}
+
+// submitProposerPreferenceBatch submits a batch, un-reserving its slots on
+// failure so a later build retries them. Reports whether the RPC succeeded.
+func (v *validator) submitProposerPreferenceBatch(ctx context.Context, prefs []*ethpb.SignedProposerPreferences) bool {
+	if _, err := v.validatorClient.SubmitSignedProposerPreferences(ctx, &ethpb.SubmitSignedProposerPreferencesRequest{
+		SignedProposerPreferences: prefs,
+	}); err != nil {
+		log.WithError(err).Warn("Failed to submit proposer preferences")
+		v.releasePrefSlots(prefs)
+		return false
+	}
+	log.WithField("count", len(prefs)).Debug("Submitted proposer preferences")
+	return true
+}
+
+// submitBuilderPreferenceBatch submits a batch, un-reserving its slots on
+// failure so a later warm pass retries them. Reports whether the RPC succeeded.
+func (v *validator) submitBuilderPreferenceBatch(ctx context.Context, entries []*ethpb.BuilderPreferencesEntry) bool {
+	if _, err := v.validatorClient.SubmitBuilderPreferences(ctx, &ethpb.SubmitBuilderPreferencesRequest{Entries: entries}); err != nil {
+		log.WithError(err).Warn("Failed to submit builder preferences")
+		v.releaseBuilderPrefSlots(entries)
+		return false
+	}
+	log.WithField("count", len(entries)).Debug("Submitted builder preferences")
+	return true
+}
+
+func (v *validator) releaseBuilderPrefSlots(entries []*ethpb.BuilderPreferencesEntry) {
+	released := make([]primitives.Slot, len(entries))
+	for i, e := range entries {
+		released[i] = e.GetAuth().GetMessage().GetSlot()
+	}
+	v.submittedBuilderPrefSlots.release(released...)
+}
+
+// resubmitPreferences force re-pushes proposer and builder preferences on
+// reorg-driven duty changes so the new proposer's preferences go out promptly.
+func (v *validator) resubmitPreferences(ctx context.Context) {
+	slot := slots.CurrentSlot(v.genesisTime)
+	currentEpoch := slots.ToEpoch(slot)
+	if !shouldPushGloasPreferences(currentEpoch) {
+		return
+	}
+	km, err := v.Keymanager()
+	if err != nil {
+		log.WithError(err).Warn("Failed to get keymanager for preference resubmission")
+		return
+	}
+	if currentEpoch >= params.BeaconConfig().GloasForkEpoch {
+		v.upgradeProposerSettingsToV2(ctx)
+	}
+	entries := v.warmBuilderRequestAuths(ctx, km, slot, true)
+	if len(entries) > 0 {
+		submitAfterDelay(func(ctx context.Context) { v.submitBuilderPreferenceBatch(ctx, entries) })
+	}
+	prefs := v.buildProposerPreferences(ctx, km, slot, true)
+	if len(prefs) > 0 {
+		submitAfterDelay(func(ctx context.Context) { v.submitProposerPreferenceBatch(ctx, prefs) })
+	}
+	if len(prefs) > 0 || len(entries) > 0 {
+		log.WithFields(logrus.Fields{
+			"proposerPrefs":      len(prefs),
+			"builderPrefEntries": len(entries),
+		}).Info("Resubmitting preferences after duty change")
+	}
+}
+
+func (v *validator) buildSignedRegReqs(
+	ctx context.Context,
+	activePubkeys [][fieldparams.BLSPubkeyLength]byte,
+	signer signingFunc,
+	slot primitives.Slot,
+	forceFullPush bool,
+) []*ethpb.SignedValidatorRegistrationV1 {
+	ctx, span := trace.StartSpan(ctx, "validator.buildSignedRegReqs")
+	defer span.End()
+
+	var signedValRegRequests []*ethpb.SignedValidatorRegistrationV1
+	// One snapshot for the whole batch: concurrent keymanager writes swap the
+	// settings pointer, and mixing objects would tear version vs content.
+	ps := v.ProposerSettings()
+	if ps == nil {
+		return signedValRegRequests
+	}
+	// if the timestamp is pre-genesis, don't create registrations
+	if time.Now().Before(v.genesisTime) {
+		return signedValRegRequests
+	}
+
+	if ps.DefaultConfig != nil && ps.DefaultConfig.FeeRecipientConfig == nil && ps.DefaultConfig.BuilderConfig != nil {
+		if ps.Version >= proposer.SchemaV2 {
+			log.Warn("Default builder config has no default fee recipient; only keys with their own fee recipient can register")
+		} else {
+			log.Warn("Builder is `enabled` in default config but will be ignored because no fee recipient was provided!")
+		}
+	}
+
+	statuses := v.statusCache()
+	for i, k := range activePubkeys {
+		// map is populated before this function in buildPrepProposerReq
+		_, ok := statuses[k]
+		if !ok {
+			continue
+		}
+
+		feeRecipient, gasLimit, enabled := ps.RegistrationFor(k)
 		if !enabled {
 			continue
 		}
+
 		req := &ethpb.ValidatorRegistrationV1{
 			FeeRecipient: feeRecipient[:],
-			GasLimit:     gasLimit,
+			GasLimit:     uint64(gasLimit),
 			Timestamp:    uint64(time.Now().UTC().Unix()),
-			Pubkey:       pubkeys[i][:],
+			Pubkey:       activePubkeys[i][:],
 		}
-		signedReq, err := v.SignValidatorRegistrationRequest(ctx, signer, req)
+
+		signedRequest, isCached, err := v.SignValidatorRegistrationRequest(ctx, signer, req)
 		if err != nil {
 			log.WithFields(logrus.Fields{
 				"pubkey":       fmt.Sprintf("%#x", req.Pubkey),
@@ -1109,48 +1612,30 @@ func (v *validator) buildSignedRegReqs(ctx context.Context, pubkeys [][fieldpara
 			}).Error(err)
 			continue
 		}
-		signedValRegRegs = append(signedValRegRegs, signedReq)
+
 		if hexutil.Encode(feeRecipient.Bytes()) == params.BeaconConfig().EthBurnAddressHex {
 			log.WithFields(logrus.Fields{
 				"pubkey":       fmt.Sprintf("%#x", req.Pubkey),
 				"feeRecipient": feeRecipient,
 			}).Warn("Fee recipient is burn address")
 		}
-	}
-	return signedValRegRegs, nil
-}
 
-func (v *validator) validatorIndex(ctx context.Context, pubkey [fieldparams.BLSPubkeyLength]byte) (types.ValidatorIndex, bool, error) {
-	resp, err := v.validatorClient.ValidatorIndex(ctx, &ethpb.ValidatorIndexRequest{PublicKey: pubkey[:]})
-	switch {
-	case status.Code(err) == codes.NotFound:
-		log.Debugf("Could not find validator index for public key %#x. "+
-			"Perhaps the validator is not yet active.", pubkey)
-		return 0, false, nil
-	case err != nil:
-		return 0, false, err
+		if slots.IsEpochStart(slot) || forceFullPush || !isCached {
+			// if epoch start (or forced to) send all validator registrations
+			// otherwise if slot is not epoch start then only send new non cached values
+			signedValRegRequests = append(signedValRegRequests, signedRequest)
+		}
 	}
-	return resp.Index, true, nil
-}
-
-// This constructs a validator subscribed key, it's used to track
-// which subnet has already been pending requested.
-func validatorSubscribeKey(slot types.Slot, committeeID types.CommitteeIndex) [64]byte {
-	return bytesutil.ToBytes64(append(bytesutil.Bytes32(uint64(slot)), bytesutil.Bytes32(uint64(committeeID))...))
+	return signedValRegRequests
 }
 
 // This tracks all validators' voting status.
 type voteStats struct {
-	startEpoch          types.Epoch
+	startEpoch          primitives.Epoch
 	totalAttestedCount  uint64
 	totalRequestedCount uint64
-	totalDistance       types.Slot
+	totalDistance       primitives.Slot
 	totalCorrectSource  uint64
 	totalCorrectTarget  uint64
 	totalCorrectHead    uint64
-}
-
-// This tracks all validators' submissions for sync committees.
-type syncCommitteeStats struct {
-	totalMessagesSubmitted uint64
 }

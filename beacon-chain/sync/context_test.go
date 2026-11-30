@@ -1,18 +1,17 @@
 package sync
 
 import (
-	"context"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/p2p"
+	p2ptest "github.com/OffchainLabs/prysm/v7/beacon-chain/p2p/testing"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
 	core "github.com/libp2p/go-libp2p/core"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/protocol"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p"
-	p2ptest "github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/testing"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
 )
 
 func TestContextWrite_NoWrites(t *testing.T) {
@@ -27,11 +26,11 @@ func TestContextWrite_NoWrites(t *testing.T) {
 		wg.Done()
 		// no-op
 	})
-	strm, err := p1.BHost.NewStream(context.Background(), nPeer.PeerID(), p2p.RPCPingTopicV1)
+	strm, err := p1.BHost.NewStream(t.Context(), nPeer.PeerID(), p2p.RPCPingTopicV1)
 	assert.NoError(t, err)
 
 	// Nothing will be written to the stream
-	assert.NoError(t, writeContextToStream(nil, strm, nil))
+	assert.NoError(t, writeContextToStream([]byte{}, strm))
 	if util.WaitTimeout(wg, 1*time.Second) {
 		t.Fatal("Did not receive stream within 1 sec")
 	}
@@ -48,7 +47,7 @@ func TestContextRead_NoReads(t *testing.T) {
 	wantedData := []byte{'A', 'B', 'C', 'D'}
 	nPeer.BHost.SetStreamHandler(core.ProtocolID(prID), func(stream network.Stream) {
 		// No Context will be read from it
-		dt, err := readContextFromStream(stream, nil)
+		dt, err := readContextFromStream(stream)
 		assert.NoError(t, err)
 		assert.Equal(t, 0, len(dt))
 
@@ -61,7 +60,7 @@ func TestContextRead_NoReads(t *testing.T) {
 
 		wg.Done()
 	})
-	strm, err := p1.BHost.NewStream(context.Background(), nPeer.PeerID(), p2p.RPCPingTopicV1)
+	strm, err := p1.BHost.NewStream(t.Context(), nPeer.PeerID(), p2p.RPCPingTopicV1)
 	assert.NoError(t, err)
 
 	n, err := strm.Write(wantedData)

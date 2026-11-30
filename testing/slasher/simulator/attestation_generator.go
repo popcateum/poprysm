@@ -1,27 +1,28 @@
 package simulator
 
 import (
+	"bytes"
 	"context"
 	"math"
 
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/helpers"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/signing"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/state"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls"
-	"github.com/prysmaticlabs/prysm/v3/crypto/rand"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/time/slots"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/helpers"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/signing"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls"
+	"github.com/OffchainLabs/prysm/v7/crypto/rand"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/runtime/version"
+	"github.com/OffchainLabs/prysm/v7/time/slots"
+	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 )
 
-func (s *Simulator) generateAttestationsForSlot(
-	ctx context.Context, slot types.Slot,
-) ([]*ethpb.IndexedAttestation, []*ethpb.AttesterSlashing, error) {
-	attestations := make([]*ethpb.IndexedAttestation, 0)
-	slashings := make([]*ethpb.AttesterSlashing, 0)
+func (s *Simulator) generateAttestationsForSlot(ctx context.Context, ver int, slot primitives.Slot) ([]ethpb.IndexedAtt, []ethpb.AttSlashing, error) {
+	attestations := make([]ethpb.IndexedAtt, 0)
+	slashings := make([]ethpb.AttSlashing, 0)
 	currentEpoch := slots.ToEpoch(slot)
 
 	committeesPerSlot := helpers.SlotCommitteeCount(s.srvConfig.Params.NumValidators)
@@ -37,7 +38,7 @@ func (s *Simulator) generateAttestationsForSlot(
 	var slashedIndices []uint64
 	startIdx := valsPerSlot * uint64(slot%s.srvConfig.Params.SlotsPerEpoch)
 	endIdx := startIdx + valsPerCommittee
-	for c := types.CommitteeIndex(0); uint64(c) < committeesPerSlot; c++ {
+	for c := primitives.CommitteeIndex(0); uint64(c) < committeesPerSlot; c++ {
 		attData := &ethpb.AttestationData{
 			Slot:            slot,
 			CommitteeIndex:  c,
@@ -54,20 +55,28 @@ func (s *Simulator) generateAttestationsForSlot(
 
 		valsPerAttestation := uint64(math.Floor(s.srvConfig.Params.AggregationPercent * float64(valsPerCommittee)))
 		for i := startIdx; i < endIdx; i += valsPerAttestation {
-			attEndIdx := i + valsPerAttestation
-			if attEndIdx >= endIdx {
-				attEndIdx = endIdx
-			}
+			attEndIdx := min(i+valsPerAttestation, endIdx)
 			indices := make([]uint64, 0, valsPerAttestation)
 			for idx := i; idx < attEndIdx; idx++ {
 				indices = append(indices, idx)
 			}
-			att := &ethpb.IndexedAttestation{
-				AttestingIndices: indices,
-				Data:             attData,
-				Signature:        params.BeaconConfig().EmptySignature[:],
+
+			var att ethpb.IndexedAtt
+			if ver >= version.Electra {
+				att = &ethpb.IndexedAttestationElectra{
+					AttestingIndices: indices,
+					Data:             attData,
+					Signature:        params.BeaconConfig().EmptySignature[:],
+				}
+			} else {
+				att = &ethpb.IndexedAttestation{
+					AttestingIndices: indices,
+					Data:             attData,
+					Signature:        params.BeaconConfig().EmptySignature[:],
+				}
 			}
-			beaconState, err := s.srvConfig.AttestationStateFetcher.AttestationTargetState(ctx, att.Data.Target)
+
+			beaconState, err := s.srvConfig.AttestationStateFetcher.AttestationTargetState(ctx, att.GetData().Target)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -77,7 +86,12 @@ func (s *Simulator) generateAttestationsForSlot(
 			if err != nil {
 				return nil, nil, err
 			}
-			att.Signature = aggSig.Marshal()
+
+			if ver >= version.Electra {
+				att.(*ethpb.IndexedAttestationElectra).Signature = aggSig.Marshal()
+			} else {
+				att.(*ethpb.IndexedAttestation).Signature = aggSig.Marshal()
+			}
 
 			attestations = append(attestations, att)
 			if rand.NewGenerator().Float64() < s.srvConfig.Params.AttesterSlashingProbab {
@@ -86,12 +100,54 @@ func (s *Simulator) generateAttestationsForSlot(
 				if err != nil {
 					return nil, nil, err
 				}
-				slashableAtt.Signature = aggSig.Marshal()
-				slashedIndices = append(slashedIndices, slashableAtt.AttestingIndices...)
-				slashings = append(slashings, &ethpb.AttesterSlashing{
-					Attestation_1: att,
-					Attestation_2: slashableAtt,
-				})
+
+				if ver >= version.Electra {
+					slashableAtt.(*ethpb.IndexedAttestationElectra).Signature = aggSig.Marshal()
+				} else {
+					slashableAtt.(*ethpb.IndexedAttestation).Signature = aggSig.Marshal()
+				}
+
+				slashedIndices = append(slashedIndices, slashableAtt.GetAttestingIndices()...)
+
+				attDataRoot, err := att.GetData().HashTreeRoot()
+				if err != nil {
+					return nil, nil, errors.Wrap(err, "cannot compte `att` hash tree root")
+				}
+
+				slashableAttDataRoot, err := slashableAtt.GetData().HashTreeRoot()
+				if err != nil {
+					return nil, nil, errors.Wrap(err, "cannot compte `slashableAtt` hash tree root")
+				}
+
+				var slashing ethpb.AttSlashing
+				if ver >= version.Electra {
+					slashing = &ethpb.AttesterSlashingElectra{
+						Attestation_1: att.(*ethpb.IndexedAttestationElectra),
+						Attestation_2: slashableAtt.(*ethpb.IndexedAttestationElectra),
+					}
+				} else {
+					slashing = &ethpb.AttesterSlashing{
+						Attestation_1: att.(*ethpb.IndexedAttestation),
+						Attestation_2: slashableAtt.(*ethpb.IndexedAttestation),
+					}
+				}
+
+				// Ensure the attestation with the lower data root is the first attestation.
+				if bytes.Compare(attDataRoot[:], slashableAttDataRoot[:]) > 0 {
+					if ver >= version.Electra {
+						slashing = &ethpb.AttesterSlashingElectra{
+							Attestation_1: slashableAtt.(*ethpb.IndexedAttestationElectra),
+							Attestation_2: att.(*ethpb.IndexedAttestationElectra),
+						}
+					} else {
+						slashing = &ethpb.AttesterSlashing{
+							Attestation_1: slashableAtt.(*ethpb.IndexedAttestation),
+							Attestation_2: att.(*ethpb.IndexedAttestation),
+						}
+					}
+				}
+
+				slashings = append(slashings, slashing)
 				attestations = append(attestations, slashableAtt)
 			}
 		}
@@ -108,46 +164,55 @@ func (s *Simulator) generateAttestationsForSlot(
 }
 
 func (s *Simulator) aggregateSigForAttestation(
-	beaconState state.BeaconState, att *ethpb.IndexedAttestation,
+	beaconState state.ReadOnlyBeaconState, att ethpb.IndexedAtt,
 ) (bls.Signature, error) {
 	domain, err := signing.Domain(
 		beaconState.Fork(),
-		att.Data.Target.Epoch,
+		att.GetData().Target.Epoch,
 		params.BeaconConfig().DomainBeaconAttester,
 		beaconState.GenesisValidatorsRoot(),
 	)
 	if err != nil {
 		return nil, err
 	}
-	signingRoot, err := signing.ComputeSigningRoot(att.Data, domain)
+	signingRoot, err := signing.ComputeSigningRoot(att.GetData(), domain)
 	if err != nil {
 		return nil, err
 	}
-	sigs := make([]bls.Signature, len(att.AttestingIndices))
-	for i, validatorIndex := range att.AttestingIndices {
-		privKey := s.srvConfig.PrivateKeysByValidatorIndex[types.ValidatorIndex(validatorIndex)]
+	sigs := make([]bls.Signature, len(att.GetAttestingIndices()))
+	for i, validatorIndex := range att.GetAttestingIndices() {
+		privKey := s.srvConfig.PrivateKeysByValidatorIndex[primitives.ValidatorIndex(validatorIndex)]
 		sigs[i] = privKey.Sign(signingRoot[:])
 	}
 	return bls.AggregateSignatures(sigs), nil
 }
 
-func makeSlashableFromAtt(att *ethpb.IndexedAttestation, indices []uint64) *ethpb.IndexedAttestation {
-	if att.Data.Source.Epoch <= 2 {
+func makeSlashableFromAtt(att ethpb.IndexedAtt, indices []uint64) ethpb.IndexedAtt {
+	if att.GetData().Source.Epoch <= 2 {
 		return makeDoubleVoteFromAtt(att, indices)
 	}
 	attData := &ethpb.AttestationData{
-		Slot:            att.Data.Slot,
-		CommitteeIndex:  att.Data.CommitteeIndex,
-		BeaconBlockRoot: att.Data.BeaconBlockRoot,
+		Slot:            att.GetData().Slot,
+		CommitteeIndex:  att.GetData().CommitteeIndex,
+		BeaconBlockRoot: att.GetData().BeaconBlockRoot,
 		Source: &ethpb.Checkpoint{
-			Epoch: att.Data.Source.Epoch - 3,
-			Root:  att.Data.Source.Root,
+			Epoch: att.GetData().Source.Epoch - 3,
+			Root:  att.GetData().Source.Root,
 		},
 		Target: &ethpb.Checkpoint{
-			Epoch: att.Data.Target.Epoch,
-			Root:  att.Data.Target.Root,
+			Epoch: att.GetData().Target.Epoch,
+			Root:  att.GetData().Target.Root,
 		},
 	}
+
+	if att.Version() >= version.Electra {
+		return &ethpb.IndexedAttestationElectra{
+			AttestingIndices: indices,
+			Data:             attData,
+			Signature:        params.BeaconConfig().EmptySignature[:],
+		}
+	}
+
 	return &ethpb.IndexedAttestation{
 		AttestingIndices: indices,
 		Data:             attData,
@@ -155,20 +220,29 @@ func makeSlashableFromAtt(att *ethpb.IndexedAttestation, indices []uint64) *ethp
 	}
 }
 
-func makeDoubleVoteFromAtt(att *ethpb.IndexedAttestation, indices []uint64) *ethpb.IndexedAttestation {
+func makeDoubleVoteFromAtt(att ethpb.IndexedAtt, indices []uint64) ethpb.IndexedAtt {
 	attData := &ethpb.AttestationData{
-		Slot:            att.Data.Slot,
-		CommitteeIndex:  att.Data.CommitteeIndex,
+		Slot:            att.GetData().Slot,
+		CommitteeIndex:  att.GetData().CommitteeIndex,
 		BeaconBlockRoot: bytesutil.PadTo([]byte("slash me"), 32),
 		Source: &ethpb.Checkpoint{
-			Epoch: att.Data.Source.Epoch,
-			Root:  att.Data.Source.Root,
+			Epoch: att.GetData().Source.Epoch,
+			Root:  att.GetData().Source.Root,
 		},
 		Target: &ethpb.Checkpoint{
-			Epoch: att.Data.Target.Epoch,
-			Root:  att.Data.Target.Root,
+			Epoch: att.GetData().Target.Epoch,
+			Root:  att.GetData().Target.Root,
 		},
 	}
+
+	if att.Version() >= version.Electra {
+		return &ethpb.IndexedAttestationElectra{
+			AttestingIndices: indices,
+			Data:             attData,
+			Signature:        params.BeaconConfig().EmptySignature[:],
+		}
+	}
+
 	return &ethpb.IndexedAttestation{
 		AttestingIndices: indices,
 		Data:             attData,

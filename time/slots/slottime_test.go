@@ -1,54 +1,24 @@
 package slots
 
 import (
+	"context"
 	"math"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	prysmTime "github.com/prysmaticlabs/prysm/v3/time"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/runtime/version"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	prysmTime "github.com/OffchainLabs/prysm/v7/time"
 )
-
-func TestSlotsSinceGenesis(t *testing.T) {
-	type args struct {
-		genesis time.Time
-	}
-	tests := []struct {
-		name string
-		args args
-		want types.Slot
-	}{
-		{
-			name: "pre-genesis",
-			args: args{
-				genesis: prysmTime.Now().Add(1 * time.Hour), // 1 hour in the future
-			},
-			want: 0,
-		},
-		{
-			name: "post-genesis",
-			args: args{
-				genesis: prysmTime.Now().Add(-5 * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second),
-			},
-			want: 5,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := SinceGenesis(tt.args.genesis); got != tt.want {
-				t.Errorf("SinceGenesis() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
 
 func TestAbsoluteValueSlotDifference(t *testing.T) {
 	type args struct {
-		x types.Slot
-		y types.Slot
+		x primitives.Slot
+		y primitives.Slot
 	}
 	tests := []struct {
 		name string
@@ -58,24 +28,24 @@ func TestAbsoluteValueSlotDifference(t *testing.T) {
 		{
 			name: "x_<_y",
 			args: args{
-				x: types.Slot(3),
-				y: types.Slot(4),
+				x: primitives.Slot(3),
+				y: primitives.Slot(4),
 			},
 			want: 1,
 		},
 		{
 			name: "x_>_y",
 			args: args{
-				x: types.Slot(100),
-				y: types.Slot(4),
+				x: primitives.Slot(100),
+				y: primitives.Slot(4),
 			},
 			want: 96,
 		},
 		{
 			name: "x_==_y",
 			args: args{
-				x: types.Slot(100),
-				y: types.Slot(100),
+				x: primitives.Slot(100),
+				y: primitives.Slot(100),
 			},
 			want: 0,
 		},
@@ -89,50 +59,10 @@ func TestAbsoluteValueSlotDifference(t *testing.T) {
 	}
 }
 
-func TestMultiplySlotBy(t *testing.T) {
-	type args struct {
-		times int64
-	}
-	tests := []struct {
-		name string
-		args args
-		want time.Duration
-	}{
-		{
-			name: "multiply by 1",
-			args: args{
-				times: 1,
-			},
-			want: time.Duration(12) * time.Second,
-		},
-		{
-			name: "multiply by 2",
-			args: args{
-				times: 2,
-			},
-			want: time.Duration(24) * time.Second,
-		},
-		{
-			name: "multiply by 10",
-			args: args{
-				times: 10,
-			},
-			want: time.Duration(120) * time.Second,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := MultiplySlotBy(tt.args.times); got != tt.want {
-				t.Errorf("MultiplySlotBy() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestEpochStartSlot_OK(t *testing.T) {
 	tests := []struct {
-		epoch     types.Epoch
-		startSlot types.Slot
+		epoch     primitives.Epoch
+		startSlot primitives.Slot
 		error     bool
 	}{
 		{epoch: 0, startSlot: 0 * params.BeaconConfig().SlotsPerEpoch, error: false},
@@ -148,15 +78,15 @@ func TestEpochStartSlot_OK(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.startSlot, ss, "EpochStart(%d)", tt.epoch)
 		} else {
-			require.ErrorContains(t, "start slot calculation overflow", err)
+			require.ErrorIs(t, err, errOverflow)
 		}
 	}
 }
 
 func TestEpochEndSlot_OK(t *testing.T) {
 	tests := []struct {
-		epoch     types.Epoch
-		startSlot types.Slot
+		epoch     primitives.Epoch
+		startSlot primitives.Slot
 		error     bool
 	}{
 		{epoch: 0, startSlot: 1*params.BeaconConfig().SlotsPerEpoch - 1, error: false},
@@ -172,8 +102,32 @@ func TestEpochEndSlot_OK(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.startSlot, ss, "EpochStart(%d)", tt.epoch)
 		} else {
-			require.ErrorContains(t, "start slot calculation overflow", err)
+			require.ErrorIs(t, err, errOverflow)
 		}
+	}
+}
+
+func TestShufflingDependentSlot(t *testing.T) {
+	slotsPerEpoch := params.BeaconConfig().SlotsPerEpoch
+	tests := []struct {
+		epoch primitives.Epoch
+		slot  primitives.Slot
+		error bool
+	}{
+		{epoch: 0, slot: 0},
+		{epoch: 1, slot: 0},
+		{epoch: 2, slot: slotsPerEpoch - 1},
+		{epoch: 10, slot: 9*slotsPerEpoch - 1},
+		{epoch: math.MaxUint64, slot: 0, error: true},
+	}
+	for _, tt := range tests {
+		ds, err := ShufflingDependentSlot(tt.epoch)
+		if tt.error {
+			require.ErrorIs(t, err, errOverflow)
+			continue
+		}
+		require.NoError(t, err)
+		assert.Equal(t, tt.slot, ds, "ShufflingDependentSlot(%d)", tt.epoch)
 	}
 }
 
@@ -181,7 +135,7 @@ func TestIsEpochStart(t *testing.T) {
 	epochLength := params.BeaconConfig().SlotsPerEpoch
 
 	tests := []struct {
-		slot   types.Slot
+		slot   primitives.Slot
 		result bool
 	}{
 		{
@@ -211,7 +165,7 @@ func TestIsEpochEnd(t *testing.T) {
 	epochLength := params.BeaconConfig().SlotsPerEpoch
 
 	tests := []struct {
-		slot   types.Slot
+		slot   primitives.Slot
 		result bool
 	}{
 		{
@@ -235,8 +189,8 @@ func TestIsEpochEnd(t *testing.T) {
 
 func TestSlotsSinceEpochStarts(t *testing.T) {
 	tests := []struct {
-		slots       types.Slot
-		wantedSlots types.Slot
+		slots       primitives.Slot
+		wantedSlots primitives.Slot
 	}{
 		{slots: 0, wantedSlots: 0},
 		{slots: 1, wantedSlots: 1},
@@ -251,8 +205,8 @@ func TestSlotsSinceEpochStarts(t *testing.T) {
 
 func TestRoundUpToNearestEpoch_OK(t *testing.T) {
 	tests := []struct {
-		startSlot     types.Slot
-		roundedUpSlot types.Slot
+		startSlot     primitives.Slot
+		roundedUpSlot primitives.Slot
 	}{
 		{startSlot: 0 * params.BeaconConfig().SlotsPerEpoch, roundedUpSlot: 0},
 		{startSlot: 1*params.BeaconConfig().SlotsPerEpoch - 10, roundedUpSlot: 1 * params.BeaconConfig().SlotsPerEpoch},
@@ -265,8 +219,8 @@ func TestRoundUpToNearestEpoch_OK(t *testing.T) {
 
 func TestSlotToTime(t *testing.T) {
 	type args struct {
-		genesisTimeSec uint64
-		slot           types.Slot
+		genesis time.Time
+		slot    primitives.Slot
 	}
 	tests := []struct {
 		name      string
@@ -277,39 +231,55 @@ func TestSlotToTime(t *testing.T) {
 		{
 			name: "slot_0",
 			args: args{
-				genesisTimeSec: 0,
-				slot:           0,
+				genesis: time.Unix(0, 0),
+				slot:    0,
 			},
 			want: time.Unix(0, 0),
 		},
 		{
 			name: "slot_1",
 			args: args{
-				genesisTimeSec: 0,
-				slot:           1,
+				genesis: time.Unix(0, 0),
+				slot:    1,
 			},
 			want: time.Unix(int64(1*params.BeaconConfig().SecondsPerSlot), 0),
 		},
 		{
 			name: "slot_12",
 			args: args{
-				genesisTimeSec: 500,
-				slot:           12,
+				genesis: time.Unix(500, 0),
+				slot:    12,
 			},
 			want: time.Unix(500+int64(12*params.BeaconConfig().SecondsPerSlot), 0),
 		},
 		{
 			name: "overflow",
 			args: args{
-				genesisTimeSec: 500,
-				slot:           math.MaxUint64,
+				genesis: time.Unix(500, 0),
+				slot:    math.MaxUint64,
+			},
+			wantedErr: "is in the far distant future",
+		},
+		{
+			name: "last_representable_slot",
+			args: args{
+				genesis: time.Unix(500, 0),
+				slot:    lastRepresentableSlot(),
+			},
+			want: time.Unix(500, 0).Add(time.Duration(lastRepresentableSlot()) * params.BeaconConfig().SlotDuration()),
+		},
+		{
+			name: "duration_overflow",
+			args: args{
+				genesis: time.Unix(500, 0),
+				slot:    lastRepresentableSlot() + 1,
 			},
 			wantedErr: "is in the far distant future",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ToTime(tt.args.genesisTimeSec, tt.args.slot)
+			got, err := StartTime(tt.args.genesis, tt.args.slot)
 			if tt.wantedErr != "" {
 				assert.ErrorContains(t, tt.wantedErr, err)
 			} else {
@@ -322,8 +292,8 @@ func TestSlotToTime(t *testing.T) {
 
 func TestVerifySlotTime(t *testing.T) {
 	type args struct {
-		genesisTime   int64
-		slot          types.Slot
+		genesisTime   time.Time
+		slot          primitives.Slot
 		timeTolerance time.Duration
 	}
 	tests := []struct {
@@ -334,47 +304,56 @@ func TestVerifySlotTime(t *testing.T) {
 		{
 			name: "Past slot",
 			args: args{
-				genesisTime: prysmTime.Now().Add(-1 * 5 * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second).Unix(),
+				genesisTime: prysmTime.Now().Add(-1 * 5 * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second),
 				slot:        3,
 			},
 		},
 		{
 			name: "within tolerance",
 			args: args{
-				genesisTime: prysmTime.Now().Add(-1 * 5 * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second).Add(20 * time.Millisecond).Unix(),
-				slot:        5,
+				genesisTime:   prysmTime.Now().Add(-1 * 5 * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second).Add(20 * time.Millisecond),
+				slot:          5,
+				timeTolerance: 20 * time.Millisecond,
 			},
 		},
 		{
 			name: "future slot",
 			args: args{
-				genesisTime: prysmTime.Now().Add(-1 * 5 * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second).Unix(),
+				genesisTime: prysmTime.Now().Add(-1 * 5 * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second),
 				slot:        6,
 			},
 			wantedErr: "could not process slot from the future",
 		},
 		{
+			name: "future slot but ok given 2s tolerance",
+			args: args{
+				genesisTime:   prysmTime.Now().Add(-1*time.Duration(params.BeaconConfig().SecondsPerSlot) - 10*time.Second),
+				slot:          1,
+				timeTolerance: 2 * time.Second,
+			},
+		},
+		{
 			name: "max future slot",
 			args: args{
-				genesisTime: prysmTime.Now().Add(-1 * 5 * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second).Unix(),
-				slot:        types.Slot(MaxSlotBuffer + 6),
+				genesisTime: prysmTime.Now().Add(-1 * 5 * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second),
+				slot:        primitives.Slot(MaxSlotBuffer + 6),
 			},
 			wantedErr: "exceeds max allowed value relative to the local clock",
 		},
 		{
 			name: "evil future slot",
 			args: args{
-				genesisTime: prysmTime.Now().Add(-1 * 24 * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second).Unix(), // 24 slots in the past
+				genesisTime: prysmTime.Now().Add(-1 * 24 * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second), // 24 slots in the past
 				// Gets multiplied with slot duration, and results in an overflow. Wraps around to a valid time.
 				// Lower than max signed int. And chosen specifically to wrap to a valid slot 24
-				slot: types.Slot((^uint64(0))/params.BeaconConfig().SecondsPerSlot) + 24,
+				slot: primitives.Slot((^uint64(0))/params.BeaconConfig().SecondsPerSlot) + 24,
 			},
 			wantedErr: "is in the far distant future",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := VerifyTime(uint64(tt.args.genesisTime), tt.args.slot, tt.args.timeTolerance)
+			err := VerifyTime(tt.args.genesisTime, tt.args.slot, tt.args.timeTolerance)
 			if tt.wantedErr != "" {
 				assert.ErrorContains(t, tt.wantedErr, err)
 			} else {
@@ -385,19 +364,19 @@ func TestVerifySlotTime(t *testing.T) {
 }
 
 func TestValidateSlotClock_HandlesBadSlot(t *testing.T) {
-	genTime := prysmTime.Now().Add(-1 * time.Duration(MaxSlotBuffer) * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second).Unix()
+	genTime := prysmTime.Now().Add(-1 * time.Duration(MaxSlotBuffer) * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second)
 
-	assert.NoError(t, ValidateClock(types.Slot(MaxSlotBuffer), uint64(genTime)), "unexpected error validating slot")
-	assert.NoError(t, ValidateClock(types.Slot(2*MaxSlotBuffer), uint64(genTime)), "unexpected error validating slot")
-	assert.ErrorContains(t, "which exceeds max allowed value relative to the local clock", ValidateClock(types.Slot(2*MaxSlotBuffer+1), uint64(genTime)), "no error from bad slot")
-	assert.ErrorContains(t, "which exceeds max allowed value relative to the local clock", ValidateClock(1<<63, uint64(genTime)), "no error from bad slot")
+	assert.NoError(t, ValidateClock(primitives.Slot(MaxSlotBuffer), genTime), "unexpected error validating slot")
+	assert.NoError(t, ValidateClock(primitives.Slot(2*MaxSlotBuffer), genTime), "unexpected error validating slot")
+	assert.ErrorContains(t, "which exceeds max allowed value relative to the local clock", ValidateClock(primitives.Slot(2*MaxSlotBuffer+1), genTime), "no error from bad slot")
+	assert.ErrorContains(t, "which exceeds max allowed value relative to the local clock", ValidateClock(1<<63, genTime), "no error from bad slot")
 }
 
 func TestPrevSlot(t *testing.T) {
 	tests := []struct {
 		name string
-		slot types.Slot
-		want types.Slot
+		slot primitives.Slot
+		want primitives.Slot
 	}{
 		{
 			name: "no underflow",
@@ -431,7 +410,7 @@ func TestPrevSlot(t *testing.T) {
 
 func TestSyncCommitteePeriod(t *testing.T) {
 	tests := []struct {
-		epoch  types.Epoch
+		epoch  primitives.Epoch
 		wanted uint64
 	}{
 		{epoch: 0, wanted: 0},
@@ -446,8 +425,8 @@ func TestSyncCommitteePeriod(t *testing.T) {
 
 func TestSyncCommitteePeriodStartEpoch(t *testing.T) {
 	tests := []struct {
-		epoch  types.Epoch
-		wanted types.Epoch
+		epoch  primitives.Epoch
+		wanted primitives.Epoch
 	}{
 		{epoch: 0, wanted: 0},
 		{epoch: params.BeaconConfig().EpochsPerSyncCommitteePeriod + 1, wanted: params.BeaconConfig().EpochsPerSyncCommitteePeriod},
@@ -459,4 +438,380 @@ func TestSyncCommitteePeriodStartEpoch(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, test.wanted, e)
 	}
+}
+
+func TestSinceSlotStart(t *testing.T) {
+	now := time.Now()
+	tests := []struct {
+		slot      primitives.Slot
+		timeStamp time.Time
+		wanted    time.Duration
+		wantedErr bool
+	}{
+		{slot: 1, timeStamp: now.Add(-1 * time.Hour), wantedErr: true},
+		{slot: 1, timeStamp: now.Add(2 * time.Second).Add(time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second), wanted: 2 * time.Second},
+		{slot: lastRepresentableSlot() + 1, timeStamp: now, wantedErr: true},
+	}
+	for i, test := range tests {
+		t.Logf("testing scenario %d", i)
+		w, err := SinceSlotStart(test.slot, now, test.timeStamp)
+		if err != nil {
+			require.Equal(t, true, test.wantedErr, "wanted no error, but got %v", err)
+		} else {
+			require.Equal(t, false, test.wantedErr, "wanted an error, but got %v", err)
+			require.Equal(t, w, test.wanted)
+		}
+	}
+}
+
+// lastRepresentableSlot returns the last slot whose start, in nanoseconds since genesis, fits in a time.Duration.
+func lastRepresentableSlot() primitives.Slot {
+	return primitives.Slot(uint64(math.MaxInt64/time.Millisecond) / params.BeaconConfig().SlotDurationMillis())
+}
+
+func TestDuration(t *testing.T) {
+	oneSlot := time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second
+	cases := []struct {
+		name     string
+		start    time.Time
+		endDelta time.Duration
+		expected primitives.Slot
+	}{
+		{
+			name:     "end before start",
+			start:    time.Now(),
+			endDelta: -64 * time.Second,
+			expected: 0,
+		},
+		{
+			name:     "end equals start",
+			start:    time.Now(),
+			endDelta: 0,
+			expected: 0,
+		},
+		{
+			name:     "one slot apart",
+			start:    time.Now(),
+			endDelta: oneSlot,
+			expected: 1,
+		},
+		{
+			name:     "same slot",
+			start:    time.Now(),
+			endDelta: time.Second,
+			expected: 0,
+		},
+		{
+			name:     "don't round up",
+			start:    time.Now(),
+			endDelta: oneSlot - time.Second,
+			expected: 0,
+		},
+		{
+			name:     "don't round up pt 2",
+			start:    time.Now(),
+			endDelta: 2*oneSlot - time.Second,
+			expected: 1,
+		},
+		{
+			name:     "2 slots",
+			start:    time.Now(),
+			endDelta: 2 * oneSlot,
+			expected: 2,
+		},
+		{
+			name:     "1 epoch",
+			start:    time.Now(),
+			endDelta: time.Duration(params.BeaconConfig().SlotsPerEpoch) * oneSlot,
+			expected: params.BeaconConfig().SlotsPerEpoch,
+		},
+		{
+			name:     "1 epoch and change",
+			start:    time.Now(),
+			endDelta: oneSlot + time.Second + time.Duration(params.BeaconConfig().SlotsPerEpoch)*oneSlot,
+			expected: params.BeaconConfig().SlotsPerEpoch + 1,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			end := c.start.Add(c.endDelta)
+			a := Duration(c.start, end)
+			require.Equal(t, c.expected, a)
+		})
+	}
+}
+
+func TestWithinVotingWindow(t *testing.T) {
+	genesisTime := time.Now().Add(-37 * time.Second)
+	require.Equal(t, true, WithinVotingWindow(genesisTime, 3))
+	genesisTime = time.Now().Add(-40 * time.Second)
+	require.Equal(t, false, WithinVotingWindow(genesisTime, 3))
+}
+
+func TestSecondsUntilNextEpochStart(t *testing.T) {
+	secondsInEpoch := uint64(params.BeaconConfig().SlotsPerEpoch) * params.BeaconConfig().SecondsPerSlot
+	// try slot 3
+	genesisTime := time.Now().Add(-39 * time.Second)
+	waitTime, err := SecondsUntilNextEpochStart(genesisTime)
+	require.NoError(t, err)
+	require.Equal(t, secondsInEpoch-(params.BeaconConfig().SecondsPerSlot*3)-3, waitTime)
+	// try slot 34
+	genesisTime = time.Now().Add(time.Duration(-1*int(secondsInEpoch)-int(params.BeaconConfig().SecondsPerSlot*2)-5) * time.Second)
+	waitTime, err = SecondsUntilNextEpochStart(genesisTime)
+	require.NoError(t, err)
+	require.Equal(t, secondsInEpoch-(params.BeaconConfig().SecondsPerSlot*2)-5, waitTime)
+
+	// check if waitTime is correctly EpochStart
+	n := time.Now().Add(-39 * time.Second)
+	genesisTime = n
+	waitTime, err = SecondsUntilNextEpochStart(genesisTime)
+	require.NoError(t, err)
+	require.Equal(t, secondsInEpoch-39, waitTime)
+	newGenesisTime := n.Add(time.Duration(-1*int(waitTime)) * time.Second)
+	currentSlot := CurrentSlot(newGenesisTime)
+	require.Equal(t, true, IsEpochStart(currentSlot))
+}
+
+func TestCurrentSlot(t *testing.T) {
+	type args struct {
+		genesis time.Time
+	}
+	tests := []struct {
+		name string
+		args args
+		want primitives.Slot
+	}{
+		{
+			name: "pre-genesis",
+			args: args{
+				genesis: prysmTime.Now().Add(1 * time.Hour), // 1 hour in the future
+			},
+			want: 0,
+		},
+		{
+			name: "post-genesis",
+			args: args{
+				genesis: prysmTime.Now().Add(-5 * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second),
+			},
+			want: 5,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := CurrentSlot(tt.args.genesis); got != tt.want {
+				t.Errorf("CurrentSlot() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+func TestCurrentSlot_iterative(t *testing.T) {
+	for i := range primitives.Slot(1 << 20) {
+		testCurrentSlot(t, i)
+	}
+}
+
+func testCurrentSlot(t testing.TB, slot primitives.Slot) {
+	genesis := time.Now().Add(-1 * time.Duration(slot) * time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second)
+	cs := CurrentSlot(genesis)
+	require.Equal(t, slot, cs)
+}
+
+func TestToForkVersion(t *testing.T) {
+	t.Run("Heze fork version", func(t *testing.T) {
+		params.SetupTestConfigCleanup(t)
+		config := params.BeaconConfig()
+		config.HezeForkEpoch = 200
+		params.OverrideBeaconConfig(config)
+
+		slot, err := EpochStart(params.BeaconConfig().HezeForkEpoch)
+		require.NoError(t, err)
+
+		result := ToForkVersion(slot)
+		require.Equal(t, version.Heze, result)
+	})
+
+	t.Run("Gloas fork version", func(t *testing.T) {
+		params.SetupTestConfigCleanup(t)
+		config := params.BeaconConfig()
+		config.GloasForkEpoch = 100
+		params.OverrideBeaconConfig(config)
+
+		slot, err := EpochStart(params.BeaconConfig().GloasForkEpoch)
+		require.NoError(t, err)
+
+		result := ToForkVersion(slot)
+		require.Equal(t, version.Gloas, result)
+	})
+
+	t.Run("Fulu fork version", func(t *testing.T) {
+		params.SetupTestConfigCleanup(t)
+		config := params.BeaconConfig()
+		config.FuluForkEpoch = 100
+		params.OverrideBeaconConfig(config)
+
+		slot, err := EpochStart(params.BeaconConfig().FuluForkEpoch)
+		require.NoError(t, err)
+
+		result := ToForkVersion(slot)
+		require.Equal(t, version.Fulu, result)
+	})
+
+	t.Run("Electra fork version", func(t *testing.T) {
+		params.SetupTestConfigCleanup(t)
+		config := params.BeaconConfig()
+		config.ElectraForkEpoch = 100
+		params.OverrideBeaconConfig(config)
+
+		slot, err := EpochStart(params.BeaconConfig().ElectraForkEpoch)
+		require.NoError(t, err)
+
+		result := ToForkVersion(slot)
+		require.Equal(t, version.Electra, result)
+	})
+
+	t.Run("Deneb fork version", func(t *testing.T) {
+		slot, err := EpochStart(params.BeaconConfig().DenebForkEpoch)
+		require.NoError(t, err)
+
+		result := ToForkVersion(slot)
+		require.Equal(t, version.Deneb, result)
+	})
+
+	t.Run("Capella fork version", func(t *testing.T) {
+		slot, err := EpochStart(params.BeaconConfig().CapellaForkEpoch)
+		require.NoError(t, err)
+
+		result := ToForkVersion(slot)
+		require.Equal(t, version.Capella, result)
+	})
+
+	t.Run("Bellatrix fork version", func(t *testing.T) {
+		slot, err := EpochStart(params.BeaconConfig().BellatrixForkEpoch)
+		require.NoError(t, err)
+
+		result := ToForkVersion(slot)
+		require.Equal(t, version.Bellatrix, result)
+	})
+
+	t.Run("Altair fork version", func(t *testing.T) {
+		slot, err := EpochStart(params.BeaconConfig().AltairForkEpoch)
+		require.NoError(t, err)
+
+		result := ToForkVersion(slot)
+		require.Equal(t, version.Altair, result)
+	})
+
+	t.Run("Phase0 fork version", func(t *testing.T) {
+		slot, err := EpochStart(params.BeaconConfig().AltairForkEpoch)
+		require.NoError(t, err)
+
+		result := ToForkVersion(slot - 1)
+		require.Equal(t, version.Phase0, result)
+	})
+}
+
+func TestSlotTickerReplayBehaviour(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		slotDuration := time.Second
+		st := NewSlotTicker(time.Unix(time.Now().Unix(), 0), slotDuration) // 1-second period
+		const ticks = 5
+
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second) // make the timeout very close
+		defer cancel()
+		time.Sleep(time.Duration(ticks) * time.Second) // simulate slow consumer by delaying tick consumption
+		counter := 0
+		prevTime := time.Now()
+		for counter < ticks {
+			select {
+			case <-st.C(): // simulate ticks faster than supposed iteration due to replaying old ticks
+				assert.Equal(t, true, time.Now().Sub(prevTime) < slotDuration)
+				counter++
+				prevTime = time.Now()
+			case <-ctx.Done(): // timed out before enough ticks arrived
+				t.Fatalf("expected %d ticks, got %d", ticks, counter)
+			}
+		}
+
+		require.Equal(t, ticks, counter)
+
+		synctest.Wait()
+		select {
+		case <-st.C():
+		default:
+		}
+		st.Done()
+		synctest.Wait()
+	})
+}
+
+func TestSafeEpochStartOrMax(t *testing.T) {
+	farFuture := params.BeaconConfig().FarFutureEpoch
+	// ensure FAR_FUTURE_EPOCH is indeed larger than MaxSafeEpoch
+	require.Equal(t, true, farFuture > MaxSafeEpoch())
+	// demonstrate overflow in naive usage of FAR_FUTURE_EPOCH
+	require.Equal(t, true, farFuture*primitives.Epoch(params.BeaconConfig().SlotsPerEpoch) < farFuture)
+
+	// sanity check that example "ordinary" epoch does not overflow
+	fulu, err := EpochStart(params.BeaconConfig().FuluForkEpoch)
+	require.NoError(t, err)
+	require.Equal(t, primitives.Slot(params.BeaconConfig().FuluForkEpoch)*params.BeaconConfig().SlotsPerEpoch, fulu)
+
+	maxEpochStart := primitives.Slot(math.MaxUint64) - 63
+	tests := []struct {
+		name  string
+		epoch primitives.Epoch
+		want  primitives.Slot
+		err   error
+	}{
+		{
+			name:  "genesis",
+			epoch: 0,
+			want:  0,
+		},
+		{
+			name:  "ordinary epoch",
+			epoch: params.BeaconConfig().FuluForkEpoch,
+			want:  primitives.Slot(params.BeaconConfig().FuluForkEpoch) * params.BeaconConfig().SlotsPerEpoch,
+		},
+		{
+			name:  "max epoch without overflow",
+			epoch: MaxSafeEpoch(),
+			want:  maxEpochStart,
+		},
+		{
+			name:  "max epoch causing overflow",
+			epoch: primitives.Epoch(math.MaxUint64),
+			want:  maxEpochStart,
+			err:   errOverflow,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := SafeEpochStartOrMax(tt.epoch)
+			require.Equal(t, tt.want, got)
+			// If we expect an error, it should be present for both start and end calculations
+			_, startErr := EpochStart(tt.epoch)
+			_, endErr := EpochEnd(tt.epoch)
+			if tt.err != nil {
+				require.ErrorIs(t, startErr, tt.err)
+				require.ErrorIs(t, endErr, tt.err)
+			} else {
+				require.NoError(t, startErr)
+				require.NoError(t, endErr)
+			}
+		})
+	}
+}
+
+func TestMaxEpoch(t *testing.T) {
+	maxEpoch := MaxSafeEpoch()
+	_, err := EpochStart(maxEpoch + 2)
+	require.ErrorIs(t, err, errOverflow)
+	_, err = EpochEnd(maxEpoch + 1)
+	require.ErrorIs(t, err, errOverflow)
+	require.Equal(t, primitives.Slot(math.MaxUint64)-63, primitives.Slot(maxEpoch)*params.BeaconConfig().SlotsPerEpoch)
+	_, err = EpochEnd(maxEpoch)
+	require.NoError(t, err)
+	_, err = EpochStart(maxEpoch)
+	require.NoError(t, err)
 }

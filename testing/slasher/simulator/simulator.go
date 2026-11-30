@@ -1,3 +1,4 @@
+// lint:nopanic -- Test tooling / code.
 package simulator
 
 import (
@@ -5,20 +6,22 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/prysmaticlabs/prysm/v3/async/event"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/blockchain"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/feed"
-	statefeed "github.com/prysmaticlabs/prysm/v3/beacon-chain/core/feed/state"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/db"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/operations/slashings"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/slasher"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/state/stategen"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/sync"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/crypto/bls"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/time/slots"
+	"github.com/OffchainLabs/prysm/v7/async/event"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/blockchain"
+	statefeed "github.com/OffchainLabs/prysm/v7/beacon-chain/core/feed/state"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/db"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/operations/slashings"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/slasher"
+	slashertypes "github.com/OffchainLabs/prysm/v7/beacon-chain/slasher/types"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/startup"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/state/stategen"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/sync"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/crypto/bls"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/runtime/version"
+	"github.com/OffchainLabs/prysm/v7/time/slots"
 	"github.com/sirupsen/logrus"
 )
 
@@ -33,14 +36,16 @@ type ServiceConfig struct {
 	HeadStateFetcher            blockchain.HeadFetcher
 	StateGen                    stategen.StateManager
 	SlashingsPool               slashings.PoolManager
-	PrivateKeysByValidatorIndex map[types.ValidatorIndex]bls.SecretKey
+	PrivateKeysByValidatorIndex map[primitives.ValidatorIndex]bls.SecretKey
 	SyncChecker                 sync.Checker
+	ClockWaiter                 startup.ClockWaiter
+	ClockSetter                 startup.ClockSetter
 }
 
 // Parameters for a slasher simulator.
 type Parameters struct {
 	SecondsPerSlot         uint64
-	SlotsPerEpoch          types.Slot
+	SlotsPerEpoch          primitives.Slot
 	AggregationPercent     float64
 	ProposerSlashingProbab float64
 	AttesterSlashingProbab float64
@@ -59,7 +64,7 @@ type Simulator struct {
 	sentAttSlashingFeed   *event.Feed
 	sentBlockSlashingFeed *event.Feed
 	sentProposerSlashings map[[32]byte]*ethpb.ProposerSlashing
-	sentAttesterSlashings map[[32]byte]*ethpb.AttesterSlashing
+	sentAttesterSlashings map[[32]byte]ethpb.AttSlashing
 	genesisTime           time.Time
 }
 
@@ -94,6 +99,7 @@ func New(ctx context.Context, srvConfig *ServiceConfig) (*Simulator, error) {
 		StateGen:                srvConfig.StateGen,
 		SlashingPoolInserter:    srvConfig.SlashingsPool,
 		SyncChecker:             srvConfig.SyncChecker,
+		ClockWaiter:             srvConfig.ClockWaiter,
 	})
 	if err != nil {
 		return nil, err
@@ -107,7 +113,7 @@ func New(ctx context.Context, srvConfig *ServiceConfig) (*Simulator, error) {
 		sentAttSlashingFeed:   sentAttSlashingFeed,
 		sentBlockSlashingFeed: sentBlockSlashingFeed,
 		sentProposerSlashings: make(map[[32]byte]*ethpb.ProposerSlashing),
-		sentAttesterSlashings: make(map[[32]byte]*ethpb.AttesterSlashing),
+		sentAttesterSlashings: make(map[[32]byte]ethpb.AttSlashing),
 	}, nil
 }
 
@@ -124,6 +130,7 @@ func (s *Simulator) Start() {
 	// Override global configuration for simulation purposes.
 	config := params.BeaconConfig().Copy()
 	config.SecondsPerSlot = s.srvConfig.Params.SecondsPerSlot
+	config.SlotDurationMilliseconds = s.srvConfig.Params.SecondsPerSlot * 1000
 	config.SlotsPerEpoch = s.srvConfig.Params.SlotsPerEpoch
 	undo, err := params.SetActiveWithUndo(config)
 	if err != nil {
@@ -142,10 +149,10 @@ func (s *Simulator) Start() {
 	// for slasher to pick up a genesis time.
 	time.Sleep(time.Second)
 	s.genesisTime = time.Now()
-	s.srvConfig.StateNotifier.StateFeed().Send(&feed.Event{
-		Type: statefeed.Initialized,
-		Data: &statefeed.InitializedData{StartTime: s.genesisTime},
-	})
+	var vr [32]byte
+	if err := s.srvConfig.ClockSetter.SetClock(startup.NewClock(s.genesisTime, vr)); err != nil {
+		panic(err)
+	}
 
 	// We simulate blocks and attestations for N epochs.
 	s.simulateBlocksAndAttestations(s.ctx)
@@ -162,13 +169,13 @@ func (s *Simulator) Stop() error {
 
 func (s *Simulator) simulateBlocksAndAttestations(ctx context.Context) {
 	// Add a small offset to producing blocks and attestations a little bit after a slot starts.
-	ticker := slots.NewSlotTicker(s.genesisTime.Add(time.Millisecond*500), params.BeaconConfig().SecondsPerSlot)
+	ticker := slots.NewSlotTicker(s.genesisTime.Add(time.Millisecond*500), params.BeaconConfig().SlotDuration())
 	defer ticker.Done()
 	for {
 		select {
 		case slot := <-ticker.C():
 			// We only run the simulator for a specified number of epochs.
-			totalEpochs := types.Epoch(s.srvConfig.Params.NumEpochs)
+			totalEpochs := primitives.Epoch(s.srvConfig.Params.NumEpochs)
 			if slots.ToEpoch(slot) >= totalEpochs {
 				return
 			}
@@ -202,13 +209,13 @@ func (s *Simulator) simulateBlocksAndAttestations(ctx context.Context) {
 				s.beaconBlocksFeed.Send(bb)
 			}
 
-			atts, attSlashings, err := s.generateAttestationsForSlot(ctx, slot)
+			atts, attSlashings, err := s.generateAttestationsForSlot(ctx, version.Phase0, slot)
 			if err != nil {
-				log.WithError(err).Fatal("Could not generate block headers for slot")
+				log.WithError(err).Fatal("Could not generate attestations for slot")
 			}
 			log.WithFields(logrus.Fields{
 				"numAtts":      len(atts),
-				"numSlashable": len(propSlashings),
+				"numSlashable": len(attSlashings),
 			}).Infof("Producing attestations for slot %d", slot)
 			for _, sl := range attSlashings {
 				slashingRoot, err := sl.HashTreeRoot()
@@ -218,7 +225,7 @@ func (s *Simulator) simulateBlocksAndAttestations(ctx context.Context) {
 				s.sentAttesterSlashings[slashingRoot] = sl
 			}
 			for _, aa := range atts {
-				s.indexedAttsFeed.Send(aa)
+				s.indexedAttsFeed.Send(&slashertypes.WrappedIndexedAtt{IndexedAtt: aa})
 			}
 		case <-ctx.Done():
 			return
@@ -234,7 +241,7 @@ func (s *Simulator) verifySlashingsWereDetected(ctx context.Context) {
 		ctx, nil, true, /* no limit */
 	)
 	detectedProposerSlashings := make(map[[32]byte]*ethpb.ProposerSlashing)
-	detectedAttesterSlashings := make(map[[32]byte]*ethpb.AttesterSlashing)
+	detectedAttesterSlashings := make(map[[32]byte]ethpb.AttSlashing)
 	for _, slashing := range poolProposerSlashings {
 		slashingRoot, err := slashing.HashTreeRoot()
 		if err != nil {
@@ -267,20 +274,20 @@ func (s *Simulator) verifySlashingsWereDetected(ctx context.Context) {
 	for slashingRoot, slashing := range s.sentAttesterSlashings {
 		if _, ok := detectedAttesterSlashings[slashingRoot]; !ok {
 			log.WithFields(logrus.Fields{
-				"targetEpoch":         slashing.Attestation_1.Data.Target.Epoch,
-				"prevTargetEpoch":     slashing.Attestation_2.Data.Target.Epoch,
-				"sourceEpoch":         slashing.Attestation_1.Data.Source.Epoch,
-				"prevSourceEpoch":     slashing.Attestation_2.Data.Source.Epoch,
-				"prevBeaconBlockRoot": fmt.Sprintf("%#x", slashing.Attestation_1.Data.BeaconBlockRoot),
-				"newBeaconBlockRoot":  fmt.Sprintf("%#x", slashing.Attestation_2.Data.BeaconBlockRoot),
+				"targetEpoch":         slashing.FirstAttestation().GetData().Target.Epoch,
+				"prevTargetEpoch":     slashing.SecondAttestation().GetData().Target.Epoch,
+				"sourceEpoch":         slashing.FirstAttestation().GetData().Source.Epoch,
+				"prevSourceEpoch":     slashing.SecondAttestation().GetData().Source.Epoch,
+				"prevBeaconBlockRoot": fmt.Sprintf("%#x", slashing.FirstAttestation().GetData().BeaconBlockRoot),
+				"newBeaconBlockRoot":  fmt.Sprintf("%#x", slashing.SecondAttestation().GetData().BeaconBlockRoot),
 			}).Errorf("Did not detect simulated attester slashing")
 			continue
 		}
 		log.WithFields(logrus.Fields{
-			"targetEpoch":     slashing.Attestation_1.Data.Target.Epoch,
-			"prevTargetEpoch": slashing.Attestation_2.Data.Target.Epoch,
-			"sourceEpoch":     slashing.Attestation_1.Data.Source.Epoch,
-			"prevSourceEpoch": slashing.Attestation_2.Data.Source.Epoch,
+			"targetEpoch":     slashing.FirstAttestation().GetData().Target.Epoch,
+			"prevTargetEpoch": slashing.SecondAttestation().GetData().Target.Epoch,
+			"sourceEpoch":     slashing.FirstAttestation().GetData().Source.Epoch,
+			"prevSourceEpoch": slashing.SecondAttestation().GetData().Source.Epoch,
 		}).Info("Correctly detected simulated attester slashing")
 	}
 }

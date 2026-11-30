@@ -6,14 +6,15 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/db/filters"
-	"github.com/prysmaticlabs/prysm/v3/cmd/beacon-chain/flags"
-	"github.com/prysmaticlabs/prysm/v3/config/params"
-	"github.com/prysmaticlabs/prysm/v3/consensus-types/interfaces"
-	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
-	"github.com/prysmaticlabs/prysm/v3/network/forks"
-	pb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/db/filters"
+	"github.com/OffchainLabs/prysm/v7/cmd/beacon-chain/flags"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/blocks"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/interfaces"
+	types "github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
+	pb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/time/slots"
 )
 
 // Restart initializes fork choice at the persisted finalized block. Revalidate
@@ -23,7 +24,13 @@ func (s *Service) replaySavedHead(ctx context.Context) error {
 	if s.cfg.DB == nil {
 		return nil
 	}
-	head, err := s.cfg.DB.HeadBlock(ctx)
+	reader, ok := s.cfg.DB.(interface {
+		HeadBlock(context.Context) (interfaces.ReadOnlySignedBeaconBlock, error)
+	})
+	if !ok {
+		return nil
+	}
+	head, err := reader.HeadBlock(ctx)
 	if err != nil || head == nil || head.IsNil() {
 		return err
 	}
@@ -82,7 +89,7 @@ func (s *Service) replaySavedHead(ctx context.Context) error {
 		if stop > len(roots) {
 			stop = len(roots)
 		}
-		batch := make([]interfaces.SignedBeaconBlock, 0, stop-i)
+		batch := make([]blocks.BlockWithROSidecars, 0, stop-i)
 		for _, root := range roots[i:stop] {
 			b, err := s.cfg.DB.Block(ctx, root)
 			if err != nil {
@@ -91,9 +98,13 @@ func (s *Service) replaySavedHead(ctx context.Context) error {
 			if b == nil || b.IsNil() {
 				return fmt.Errorf("missing stored block %#x during replay", root)
 			}
-			batch = append(batch, b)
+			ro, err := blocks.NewROBlockWithRoot(b, root)
+			if err != nil {
+				return err
+			}
+			batch = append(batch, blocks.BlockWithROSidecars{Block: ro})
 		}
-		if err := s.cfg.Chain.ReceiveBlockBatch(ctx, batch, roots[i:stop]); err != nil {
+		if _, err := s.processBatchedBlocks(ctx, batch, nil, s.cfg.Chain.ReceiveBlockBatch); err != nil {
 			return fmt.Errorf("revalidating saved blocks: %w", err)
 		}
 	}
@@ -115,12 +126,8 @@ func (s *Service) peersConfirmHead(ctx context.Context) bool {
 	if cp == nil || len(cp.Root) != 32 {
 		return false
 	}
-	genesisRoot := chain.GenesisValidatorsRoot()
-	digest, err := forks.CreateForkDigest(chain.GenesisTime(), genesisRoot[:])
-	if err != nil {
-		return false
-	}
-	status := &pb.Status{ForkDigest: digest[:], HeadSlot: slot, HeadRoot: head, FinalizedEpoch: cp.Epoch, FinalizedRoot: cp.Root}
+	digest := params.ForkDigest(slots.ToEpoch(s.clock.CurrentSlot()))
+	status := &pb.StatusV2{ForkDigest: digest[:], HeadSlot: slot, HeadRoot: head, FinalizedEpoch: cp.Epoch, FinalizedRoot: cp.Root}
 	cfg := params.BeaconConfig()
 	epoch := time.Duration(cfg.SlotsPerEpoch) * time.Duration(cfg.SecondsPerSlot) * time.Second
 	if !s.cfg.P2P.Peers().ConfirmedHead(status, flags.Get().MinimumSyncPeers, time.Now().Add(-epoch)) {
@@ -133,12 +140,17 @@ func (s *Service) peersConfirmHead(ctx context.Context) bool {
 	if err != nil || highest != slot || len(roots) != 1 || !bytes.Equal(roots[0][:], head) {
 		return false
 	}
-	fc := chain.ForkChoicer()
 	justified := chain.CurrentJustifiedCheckpt()
-	if justified == nil || (justified.Epoch != 0 && (len(justified.Root) != 32 || !fc.HasNode(bytesutil.ToBytes32(justified.Root)))) {
+	if justified == nil || (justified.Epoch != 0 && (len(justified.Root) != 32 || !chain.HasNode(bytesutil.ToBytes32(justified.Root)))) {
 		return false
 	}
-	optimistic, err := fc.IsOptimistic(roots[0])
+	checker, ok := chain.(interface {
+		IsOptimisticForRoot(context.Context, [32]byte) (bool, error)
+	})
+	if !ok {
+		return false
+	}
+	optimistic, err := checker.IsOptimisticForRoot(ctx, roots[0])
 	if err != nil || optimistic {
 		return false
 	}

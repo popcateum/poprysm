@@ -3,25 +3,130 @@ package sync
 import (
 	"bytes"
 	"context"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/transition"
+	prysmP2P "github.com/OffchainLabs/prysm/v7/beacon-chain/p2p"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/p2p/encoder"
+	p2ptest "github.com/OffchainLabs/prysm/v7/beacon-chain/p2p/testing"
+	"github.com/OffchainLabs/prysm/v7/config/features"
+	"github.com/OffchainLabs/prysm/v7/config/params"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	"github.com/OffchainLabs/prysm/v7/runtime/version"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
+	"github.com/OffchainLabs/prysm/v7/testing/util"
 	libp2pcore "github.com/libp2p/go-libp2p/core"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/protocol"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/transition"
-	prysmP2P "github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p"
-	"github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/encoder"
-	p2ptest "github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/testing"
-	ethpb "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
-	"github.com/prysmaticlabs/prysm/v3/testing/util"
 )
 
 func init() {
 	transition.SkipSlotCache.Disable()
+}
+
+func TestRPCHandlerByTopicFromFork_LightClient(t *testing.T) {
+	s := &Service{}
+	want := map[string]rpcHandler{
+		prysmP2P.RPCLightClientBootstrapTopicV1:        s.lightClientBootstrapRPCHandler,
+		prysmP2P.RPCLightClientUpdatesByRangeTopicV1:   s.lightClientUpdatesByRangeRPCHandler,
+		prysmP2P.RPCLightClientFinalityUpdateTopicV1:   s.lightClientFinalityUpdateRPCHandler,
+		prysmP2P.RPCLightClientOptimisticUpdateTopicV1: s.lightClientOptimisticUpdateRPCHandler,
+	}
+	for _, enabled := range []bool{false, true} {
+		name := "disabled"
+		if enabled {
+			name = "enabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(features.InitWithReset(&features.Flags{EnableLightClient: enabled}))
+			for _, fork := range version.AllIncludingUnreleased() {
+				t.Run(version.String(fork), func(t *testing.T) {
+					handlers, err := s.rpcHandlerByTopicFromFork(fork)
+					require.NoError(t, err)
+					for topic, handler := range want {
+						got, exists := handlers[topic]
+						require.Equal(t, enabled && fork >= version.Altair, exists, "topic %s", topic)
+						if exists {
+							require.Equal(t, reflect.ValueOf(handler).Pointer(), reflect.ValueOf(got).Pointer(), "wrong handler for %s", topic)
+						}
+					}
+					require.NotNil(t, handlers[prysmP2P.RPCPingTopicV1])
+				})
+			}
+			t.Run("invalid fork", func(t *testing.T) {
+				handlers, err := s.rpcHandlerByTopicFromFork(-1)
+				require.ErrorContains(t, "RPC handler not found", err)
+				require.IsNil(t, handlers)
+			})
+		})
+	}
+}
+
+func TestRegisterRPCHandlers_LightClient(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		name := "disabled"
+		if enabled {
+			name = "enabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Cleanup(features.InitWithReset(&features.Flags{EnableLightClient: enabled}))
+			for _, fork := range []int{version.Deneb, version.Electra, version.Fulu, version.Gloas} {
+				t.Run(version.String(fork), func(t *testing.T) {
+					p := p2ptest.NewTestP2P(t)
+					t.Cleanup(func() { require.NoError(t, p.BHost.Close()) })
+					s := &Service{ctx: t.Context(), cfg: &config{p2p: p}}
+					require.NoError(t, s.registerRPCHandlers(params.NetworkScheduleEntry{VersionEnum: fork}))
+					checkLightClientRPCProtocols(t, s, enabled)
+				})
+			}
+		})
+	}
+}
+
+func TestLightClientRPCHandlers_RetainedAfterFork(t *testing.T) {
+	cfg := params.BeaconConfig().Copy()
+	cfg.AltairForkEpoch, cfg.BellatrixForkEpoch, cfg.CapellaForkEpoch = 1, 2, 3
+	cfg.DenebForkEpoch, cfg.ElectraForkEpoch, cfg.FuluForkEpoch = 4, 8, 12
+	cfg.GloasForkEpoch, cfg.HezeForkEpoch = 16, 20
+	params.SetActiveTestCleanup(t, cfg)
+	t.Cleanup(features.InitWithReset(&features.Flags{EnableLightClient: true}))
+	for _, fork := range []int{version.Deneb, version.Gloas} {
+		t.Run(version.String(fork), func(t *testing.T) {
+			p := p2ptest.NewTestP2P(t)
+			t.Cleanup(func() { require.NoError(t, p.BHost.Close()) })
+			s := &Service{ctx: t.Context(), cfg: &config{p2p: p}, subHandler: newSubTopicHandler()}
+			epoch := params.BeaconConfig().VersionToForkEpochMap()[fork]
+			require.Equal(t, fork, params.GetNetworkScheduleEntry(epoch+1).VersionEnum)
+			previous := params.GetNetworkScheduleEntry(epoch - 1)
+			require.NoError(t, s.registerRPCHandlers(previous))
+			checkLightClientRPCProtocols(t, s, true)
+			require.NoError(t, s.registerRPCHandlers(params.GetNetworkScheduleEntry(epoch)))
+			require.NoError(t, s.ensureDeregistrationForEpoch(epoch+1))
+			checkLightClientRPCProtocols(t, s, true)
+		})
+	}
+}
+
+func checkLightClientRPCProtocols(t *testing.T, s *Service, enabled bool) {
+	t.Helper()
+	registered := make(map[string]bool)
+	for _, topic := range s.cfg.p2p.Host().Mux().Protocols() {
+		registered[string(topic)] = true
+	}
+	for _, topic := range []string{
+		prysmP2P.RPCLightClientBootstrapTopicV1,
+		prysmP2P.RPCLightClientUpdatesByRangeTopicV1,
+		prysmP2P.RPCLightClientFinalityUpdateTopicV1,
+		prysmP2P.RPCLightClientOptimisticUpdateTopicV1,
+	} {
+		fullTopic := topic + s.cfg.p2p.Encoding().ProtocolSuffix()
+		require.Equal(t, enabled, registered[fullTopic], "topic %s", fullTopic)
+	}
+	require.Equal(t, true, registered[prysmP2P.RPCPingTopicV1+s.cfg.p2p.Encoding().ProtocolSuffix()])
 }
 
 // expectSuccess status code from a stream in regular sync.
@@ -51,7 +156,7 @@ func expectResetStream(t *testing.T, stream network.Stream) {
 func TestRegisterRPC_ReceivesValidMessage(t *testing.T) {
 	p2p := p2ptest.NewTestP2P(t)
 	r := &Service{
-		ctx:         context.Background(),
+		ctx:         t.Context(),
 		cfg:         &config{p2p: p2p},
 		rateLimiter: newRateLimiter(p2p),
 	}
@@ -59,7 +164,7 @@ func TestRegisterRPC_ReceivesValidMessage(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(1)
 	topic := "/testing/foobar/1"
-	handler := func(ctx context.Context, msg interface{}, stream libp2pcore.Stream) error {
+	handler := func(ctx context.Context, msg any, stream libp2pcore.Stream) error {
 		m, ok := msg.(*ethpb.Fork)
 		if !ok {
 			t.Error("Object is not of type *pb.TestSimpleMessage")
@@ -89,13 +194,13 @@ func TestRPC_ReceivesInvalidMessage(t *testing.T) {
 	remotePeer.Connect(p2p)
 
 	r := &Service{
-		ctx:         context.Background(),
+		ctx:         t.Context(),
 		cfg:         &config{p2p: p2p},
 		rateLimiter: newRateLimiter(p2p),
 	}
 
 	topic := "/testing/foobar/1"
-	handler := func(ctx context.Context, msg interface{}, stream libp2pcore.Stream) error {
+	handler := func(ctx context.Context, msg any, stream libp2pcore.Stream) error {
 		m, ok := msg.(*ethpb.Fork)
 		if !ok {
 			t.Error("Object is not of type *pb.Fork")
@@ -112,7 +217,7 @@ func TestRPC_ReceivesInvalidMessage(t *testing.T) {
 	}()
 	r.registerRPC(topic, handler)
 
-	stream, err := remotePeer.Host().NewStream(context.Background(), p2p.BHost.ID(), protocol.ID(topic+p2p.Encoding().ProtocolSuffix()))
+	stream, err := remotePeer.Host().NewStream(t.Context(), p2p.BHost.ID(), protocol.ID(topic+p2p.Encoding().ProtocolSuffix()))
 	require.NoError(t, err)
 	// Write invalid SSZ object to peer.
 	_, err = stream.Write([]byte("JUNK MESSAGE"))

@@ -1,91 +1,66 @@
 # Prysm Client Interoperability Guide
 
-This README details how to setup Prysm for interop testing for usage with other Ethereum consensus clients.
+The recommended way to run Prysm against other Ethereum consensus/execution
+clients is [ethereum-package](https://github.com/ethpandaops/ethereum-package),
+a [Kurtosis](https://docs.kurtosis.com/) package that spins up a full multi-client
+devnet (execution + consensus + validators) with genesis generated for you.
 
-## Installation & Setup
+> [!NOTE]
+> The deterministic interop key flags (`--interop-num-validators`,
+> `--interop-start-index`, `--interop-eth1data-votes`) have been removed. Use
+> ethereum-package instead — it provisions validator keys and genesis automatically.
 
-1. Install [Bazel](https://docs.bazel.build/versions/master/install.html) **(Recommended)**
-2. `git clone https://github.com/prysmaticlabs/prysm && cd prysm`
-3. `bazel build //...`
+## Prerequisites
 
-## Starting from Genesis
+- [Docker](https://docs.docker.com/get-docker/)
+- [Kurtosis CLI](https://docs.kurtosis.com/install/)
 
-Prysm supports a few ways to quickly launch a beacon node from basic configurations:
+## Running a devnet with Prysm
 
-- `NumValidators + GenesisTime`: Launches a beacon node by deterministically generating a state from a num-validators flag along with a genesis time **(Recommended)**
-- `SSZ Genesis`: Launches a beacon node  from a .ssz file containing a SSZ-encoded, genesis beacon state
+Write a `network_params.yaml` selecting Prysm as the consensus client:
 
-## Generating a Genesis State
-
-To setup the necessary files for these quick starts, Prysm provides a tool to generate a `genesis.ssz` from
-a deterministically generated set of validator private keys following the official interop YAML format 
-[here](https://github.com/ethereum/eth2.0-pm/blob/master/interop/mocked_start).
-
-You can use `bazel run //tools/genesis-state-gen` to create a deterministic genesis state for interop.
-
-### Usage
-
-- **--genesis-time** uint: Unix timestamp used as the genesis time in the generated genesis state (defaults to now)
-- **--num-validators** int: Number of validators to deterministically include in the generated genesis state
-- **--output-ssz** string: Output filename of the SSZ marshaling of the generated genesis state
-- **--config-name=interop** string: name of the beacon chain config to use when generating the state. ex mainnet|minimal|interop
-
-**deprecated flag: use --config-name instead**
-- **--mainnet-config** bool: Select whether genesis state should be generated with mainnet or minimal (default) params
-
-The example below creates 64 validator keys, instantiates a genesis state with those 64 validators and with genesis unix timestamp 1567542540,
-and finally writes a ssz encoded output to ~/Desktop/genesis.ssz. This file can be used to kickstart the beacon chain in the next section. When using the `--interop-*` flags, the beacon node will assume the `interop` config should be used, unless a different config is specified on the command line.
-
-```
-bazel run //tools/genesis-state-gen -- --config-name interop --output-ssz ~/Desktop/genesis.ssz --num-validators 64 --genesis-time 1567542540
+```yaml
+participants:
+  - el_type: geth
+    cl_type: prysm
+  - el_type: nethermind
+    cl_type: lighthouse
 ```
 
-## Launching a Beacon Node + Validator Client
+Then launch the enclave:
 
-### Launching from Pure CLI Flags
-
-Open up two terminal windows, run:
-
-```
-bazel run //beacon-chain -- \
---bootstrap-node= \
---deposit-contract 0x8A04d14125D0FDCDc742F4A05C051De07232EDa4 \
---datadir=/tmp/beacon-chain-interop \
---force-clear-db \
---min-sync-peers=0 \
---interop-num-validators 64 \
---interop-eth1data-votes
+```sh
+kurtosis run github.com/ethpandaops/ethereum-package --args-file ./network_params.yaml
 ```
 
-This will deterministically generate a beacon genesis state and start
-the system with 64 validators and the genesis time set to the current unix timestamp.
-Wait a bit until your beacon chain starts, and in the other window:
+Kurtosis prints the RPC/API endpoints for every started service. See the
+[ethereum-package configuration reference](https://github.com/ethpandaops/ethereum-package#configuration)
+for the full set of options (fork schedule, validator counts, extra flags, etc.).
 
-```
-bazel run //validator -- --keymanager=interop --keymanageropts='{"keys":64}'
-```
+## Using a local Prysm build
 
-This will launch and kickstart the system with your 64 validators performing their duties accordingly.
+By default `cl_type: prysm` pulls the published Prysm image. To test local
+changes, build and load a Docker image into your local daemon with:
 
-### Launching from `genesis.ssz`
-
-Assuming you generated a `genesis.ssz` file with 64 validators, open up two terminal windows, run:
-
-```
- bazel run //beacon-chain -- \
---bootstrap-node= \
---deposit-contract 0x8A04d14125D0FDCDc742F4A05C051De07232EDa4 \
---datadir=/tmp/beacon-chain-interop \
---force-clear-db \
---min-sync-peers=0 \
---interop-genesis-state /path/to/genesis.ssz \
---interop-eth1data-votes
+```sh
+bazel run //cmd/beacon-chain:oci_image_tarball
+bazel run //cmd/validator:oci_image_tarball
 ```
 
-Wait a bit until your beacon chain starts, and in the other window:
+Then point the participant at the built images via `cl_image` and `vc_image` in `network_params.yaml`.
 
-```
-bazel run //validator -- --keymanager=interop --keymanageropts='{"keys":64}'
-```
+## Generating a genesis state manually
 
-This will launch and kickstart the system with your 64 validators performing their duties accordingly.
+If you only need a `genesis.ssz` (e.g. for a custom harness), `prysmctl` still
+generates one from a chain config:
+
+```sh
+curl https://raw.githubusercontent.com/ethereum/consensus-specs/refs/heads/dev/configs/minimal.yaml -o /tmp/minimal.yaml
+
+bazel run //cmd/prysmctl --config=minimal -- \
+  testnet generate-genesis \
+  --genesis-time-delay=120 \
+  --num-validators=256 \
+  --output-ssz=/tmp/genesis.ssz \
+  --chain-config-file=/tmp/minimal.yaml
+```

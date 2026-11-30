@@ -5,7 +5,7 @@ import (
 	"context"
 	"strconv"
 
-	"github.com/prysmaticlabs/prysm/v3/encoding/bytesutil"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
 	bolt "go.etcd.io/bbolt"
 )
 

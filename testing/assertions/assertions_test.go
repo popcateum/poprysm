@@ -5,12 +5,13 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode"
 
-	eth "github.com/prysmaticlabs/prysm/v3/proto/prysm/v1alpha1"
-	testpb "github.com/prysmaticlabs/prysm/v3/proto/testing"
-	"github.com/prysmaticlabs/prysm/v3/testing/assert"
-	"github.com/prysmaticlabs/prysm/v3/testing/assertions"
-	"github.com/prysmaticlabs/prysm/v3/testing/require"
+	eth "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
+	testpb "github.com/OffchainLabs/prysm/v7/proto/testing"
+	"github.com/OffchainLabs/prysm/v7/testing/assert"
+	"github.com/OffchainLabs/prysm/v7/testing/assertions"
+	"github.com/OffchainLabs/prysm/v7/testing/require"
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -19,9 +20,9 @@ import (
 func Test_Equal(t *testing.T) {
 	type args struct {
 		tb       *assertions.TBMock
-		expected interface{}
-		actual   interface{}
-		msgs     []interface{}
+		expected any
+		actual   any
+		msgs     []any
 	}
 	tests := []struct {
 		name        string
@@ -60,7 +61,7 @@ func Test_Equal(t *testing.T) {
 				tb:       &assertions.TBMock{},
 				expected: 42,
 				actual:   41,
-				msgs:     []interface{}{"Custom values are not equal"},
+				msgs:     []any{"Custom values are not equal"},
 			},
 			expectedErr: "Custom values are not equal, want: 42 (int), got: 41 (int)",
 		},
@@ -70,7 +71,7 @@ func Test_Equal(t *testing.T) {
 				tb:       &assertions.TBMock{},
 				expected: 42,
 				actual:   41,
-				msgs:     []interface{}{"Custom values are not equal (for slot %d)", 12},
+				msgs:     []any{"Custom values are not equal (for slot %d)", 12},
 			},
 			expectedErr: "Custom values are not equal (for slot 12), want: 42 (int), got: 41 (int)",
 		},
@@ -97,9 +98,9 @@ func Test_Equal(t *testing.T) {
 func Test_NotEqual(t *testing.T) {
 	type args struct {
 		tb       *assertions.TBMock
-		expected interface{}
-		actual   interface{}
-		msgs     []interface{}
+		expected any
+		actual   any
+		msgs     []any
 	}
 	tests := []struct {
 		name        string
@@ -137,7 +138,7 @@ func Test_NotEqual(t *testing.T) {
 				tb:       &assertions.TBMock{},
 				expected: 42,
 				actual:   42,
-				msgs:     []interface{}{"Custom values are equal"},
+				msgs:     []any{"Custom values are equal"},
 			},
 			expectedErr: "Custom values are equal, both values are equal",
 		},
@@ -164,9 +165,9 @@ func Test_NotEqual(t *testing.T) {
 func TestAssert_DeepEqual(t *testing.T) {
 	type args struct {
 		tb       *assertions.TBMock
-		expected interface{}
-		actual   interface{}
-		msgs     []interface{}
+		expected any
+		actual   any
+		msgs     []any
 	}
 	tests := []struct {
 		name        string
@@ -188,7 +189,7 @@ func TestAssert_DeepEqual(t *testing.T) {
 				expected: struct{ i int }{42},
 				actual:   struct{ i int }{41},
 			},
-			expectedErr: "Values are not equal, want: struct { i int }{i:42}, got: struct { i int }{i:41}",
+			expectedErr: "Values are not equal, expected != actual, diff:   struct{ i int }{\n- \ti: 42,\n+ \ti: 41,\n  }\n",
 		},
 		{
 			name: "custom error message",
@@ -196,9 +197,9 @@ func TestAssert_DeepEqual(t *testing.T) {
 				tb:       &assertions.TBMock{},
 				expected: struct{ i int }{42},
 				actual:   struct{ i int }{41},
-				msgs:     []interface{}{"Custom values are not equal"},
+				msgs:     []any{"Custom values are not equal"},
 			},
-			expectedErr: "Custom values are not equal, want: struct { i int }{i:42}, got: struct { i int }{i:41}",
+			expectedErr: "Custom values are not equal, expected != actual, diff:   struct{ i int }{\n- \ti: 42,\n+ \ti: 41,\n  }",
 		},
 		{
 			name: "custom error message with params",
@@ -206,26 +207,41 @@ func TestAssert_DeepEqual(t *testing.T) {
 				tb:       &assertions.TBMock{},
 				expected: struct{ i int }{42},
 				actual:   struct{ i int }{41},
-				msgs:     []interface{}{"Custom values are not equal (for slot %d)", 12},
+				msgs:     []any{"Custom values are not equal (for slot %d)", 12},
 			},
-			expectedErr: "Custom values are not equal (for slot 12), want: struct { i int }{i:42}, got: struct { i int }{i:41}",
+			expectedErr: "Custom values are not equal (for slot 12), expected != actual, diff:   struct{ i int }{\n- \ti: 42,\n+ \ti: 41,\n  }\n",
 		},
 	}
 	for _, tt := range tests {
-		verify := func() {
-			if tt.expectedErr == "" && tt.args.tb.ErrorfMsg != "" {
-				t.Errorf("Unexpected error: %v", tt.args.tb.ErrorfMsg)
-			} else if !strings.Contains(tt.args.tb.ErrorfMsg, tt.expectedErr) {
+		verify := func(t testing.TB) {
+			// Trim unicode space characters for an easier comparison.
+			got := strings.Map(func(r rune) rune {
+				if unicode.IsSpace(r) {
+					return -1
+				}
+				return r
+			}, tt.args.tb.ErrorfMsg)
+			want := strings.Map(func(r rune) rune {
+				if unicode.IsSpace(r) {
+					return -1
+				}
+				return r
+			}, tt.expectedErr)
+			if want == "" && got != "" {
+				t.Errorf("Unexpected error: %v", got)
+			} else if !strings.Contains(got, want) {
+				t.Logf("got=%q", got)
+				t.Logf("want=%q", want)
 				t.Errorf("got: %q, want: %q", tt.args.tb.ErrorfMsg, tt.expectedErr)
 			}
 		}
 		t.Run(fmt.Sprintf("Assert/%s", tt.name), func(t *testing.T) {
 			assert.DeepEqual(tt.args.tb, tt.args.expected, tt.args.actual, tt.args.msgs...)
-			verify()
+			verify(t)
 		})
 		t.Run(fmt.Sprintf("Require/%s", tt.name), func(t *testing.T) {
 			require.DeepEqual(tt.args.tb, tt.args.expected, tt.args.actual, tt.args.msgs...)
-			verify()
+			verify(t)
 		})
 	}
 }
@@ -233,9 +249,9 @@ func TestAssert_DeepEqual(t *testing.T) {
 func TestAssert_DeepNotEqual(t *testing.T) {
 	type args struct {
 		tb       *assertions.TBMock
-		expected interface{}
-		actual   interface{}
-		msgs     []interface{}
+		expected any
+		actual   any
+		msgs     []any
 	}
 	tests := []struct {
 		name        string
@@ -265,7 +281,7 @@ func TestAssert_DeepNotEqual(t *testing.T) {
 				tb:       &assertions.TBMock{},
 				expected: struct{ i int }{42},
 				actual:   struct{ i int }{42},
-				msgs:     []interface{}{"Custom values are equal"},
+				msgs:     []any{"Custom values are equal"},
 			},
 			expectedErr: "Custom values are equal, want: struct { i int }{i:42}, got: struct { i int }{i:42}",
 		},
@@ -275,7 +291,7 @@ func TestAssert_DeepNotEqual(t *testing.T) {
 				tb:       &assertions.TBMock{},
 				expected: struct{ i int }{42},
 				actual:   struct{ i int }{42},
-				msgs:     []interface{}{"Custom values are equal (for slot %d)", 12},
+				msgs:     []any{"Custom values are equal (for slot %d)", 12},
 			},
 			expectedErr: "Custom values are equal (for slot 12), want: struct { i int }{i:42}, got: struct { i int }{i:42}",
 		},
@@ -302,8 +318,8 @@ func TestAssert_DeepNotEqual(t *testing.T) {
 func TestAssert_DeepSSZEqual(t *testing.T) {
 	type args struct {
 		tb       *assertions.TBMock
-		expected interface{}
-		actual   interface{}
+		expected any
+		actual   any
 	}
 	tests := []struct {
 		name           string
@@ -364,8 +380,8 @@ func TestAssert_DeepSSZEqual(t *testing.T) {
 func TestAssert_DeepNotSSZEqual(t *testing.T) {
 	type args struct {
 		tb       *assertions.TBMock
-		expected interface{}
-		actual   interface{}
+		expected any
+		actual   any
 	}
 	tests := []struct {
 		name           string
@@ -427,7 +443,7 @@ func TestAssert_NoError(t *testing.T) {
 	type args struct {
 		tb   *assertions.TBMock
 		err  error
-		msgs []interface{}
+		msgs []any
 	}
 	tests := []struct {
 		name        string
@@ -453,7 +469,7 @@ func TestAssert_NoError(t *testing.T) {
 			args: args{
 				tb:   &assertions.TBMock{},
 				err:  errors.New("failed"),
-				msgs: []interface{}{"Custom error message"},
+				msgs: []any{"Custom error message"},
 			},
 			expectedErr: "Custom error message: failed",
 		},
@@ -462,7 +478,7 @@ func TestAssert_NoError(t *testing.T) {
 			args: args{
 				tb:   &assertions.TBMock{},
 				err:  errors.New("failed"),
-				msgs: []interface{}{"Custom error message (for slot %d)", 12},
+				msgs: []any{"Custom error message (for slot %d)", 12},
 			},
 			expectedErr: "Custom error message (for slot 12): failed",
 		},
@@ -491,7 +507,7 @@ func TestAssert_ErrorContains(t *testing.T) {
 		tb   *assertions.TBMock
 		want string
 		err  error
-		msgs []interface{}
+		msgs []any
 	}
 	tests := []struct {
 		name        string
@@ -530,7 +546,7 @@ func TestAssert_ErrorContains(t *testing.T) {
 				tb:   &assertions.TBMock{},
 				want: "another error",
 				err:  errors.New("failed"),
-				msgs: []interface{}{"Something wrong"},
+				msgs: []any{"Something wrong"},
 			},
 			expectedErr: "Something wrong, got: failed, want: another error",
 		},
@@ -540,7 +556,7 @@ func TestAssert_ErrorContains(t *testing.T) {
 				tb:   &assertions.TBMock{},
 				want: "failed",
 				err:  errors.New("failed"),
-				msgs: []interface{}{"Something wrong"},
+				msgs: []any{"Something wrong"},
 			},
 			expectedErr: "",
 		},
@@ -550,7 +566,7 @@ func TestAssert_ErrorContains(t *testing.T) {
 				tb:   &assertions.TBMock{},
 				want: "another error",
 				err:  errors.New("failed"),
-				msgs: []interface{}{"Something wrong (for slot %d)", 12},
+				msgs: []any{"Something wrong (for slot %d)", 12},
 			},
 			expectedErr: "Something wrong (for slot 12), got: failed, want: another error",
 		},
@@ -560,7 +576,7 @@ func TestAssert_ErrorContains(t *testing.T) {
 				tb:   &assertions.TBMock{},
 				want: "failed",
 				err:  errors.New("failed"),
-				msgs: []interface{}{"Something wrong (for slot %d)", 12},
+				msgs: []any{"Something wrong (for slot %d)", 12},
 			},
 			expectedErr: "",
 		},
@@ -570,7 +586,7 @@ func TestAssert_ErrorContains(t *testing.T) {
 				tb:   &assertions.TBMock{},
 				want: "",
 				err:  errors.New("failed"),
-				msgs: []interface{}{"Something wrong (for slot %d)", 12},
+				msgs: []any{"Something wrong (for slot %d)", 12},
 			},
 			expectedErr: "Want string can't be empty",
 		},
@@ -597,8 +613,8 @@ func TestAssert_ErrorContains(t *testing.T) {
 func Test_NotNil(t *testing.T) {
 	type args struct {
 		tb   *assertions.TBMock
-		obj  interface{}
-		msgs []interface{}
+		obj  any
+		msgs []any
 	}
 	var nilBlock *eth.SignedBeaconBlock = nil
 	tests := []struct {
@@ -617,7 +633,7 @@ func Test_NotNil(t *testing.T) {
 			name: "nil custom message",
 			args: args{
 				tb:   &assertions.TBMock{},
-				msgs: []interface{}{"This should not be nil"},
+				msgs: []any{"This should not be nil"},
 			},
 			expectedErr: "This should not be nil",
 		},
@@ -625,7 +641,7 @@ func Test_NotNil(t *testing.T) {
 			name: "nil custom message with params",
 			args: args{
 				tb:   &assertions.TBMock{},
-				msgs: []interface{}{"This should not be nil (for slot %d)", 12},
+				msgs: []any{"This should not be nil (for slot %d)", 12},
 			},
 			expectedErr: "This should not be nil (for slot 12)",
 		},
@@ -677,7 +693,7 @@ func Test_LogsContainDoNotContain(t *testing.T) {
 		tb   *assertions.TBMock
 		want string
 		flag bool
-		msgs []interface{}
+		msgs []any
 	}
 	tests := []struct {
 		name        string
@@ -710,7 +726,7 @@ func Test_LogsContainDoNotContain(t *testing.T) {
 			name: "should contain not found custom message",
 			args: args{
 				tb:   &assertions.TBMock{},
-				msgs: []interface{}{"Waited for logs"},
+				msgs: []any{"Waited for logs"},
 				want: "here goes some expected log string",
 				flag: true,
 			},
@@ -720,7 +736,7 @@ func Test_LogsContainDoNotContain(t *testing.T) {
 			name: "should contain not found custom message with params",
 			args: args{
 				tb:   &assertions.TBMock{},
-				msgs: []interface{}{"Waited for %d logs", 10},
+				msgs: []any{"Waited for %d logs", 10},
 				want: "here goes some expected log string",
 				flag: true,
 			},
@@ -749,7 +765,7 @@ func Test_LogsContainDoNotContain(t *testing.T) {
 			name: "should not contain but found custom message",
 			args: args{
 				tb:   &assertions.TBMock{},
-				msgs: []interface{}{"Dit not expect logs"},
+				msgs: []any{"Dit not expect logs"},
 				want: "here goes some unexpected log string",
 			},
 			updateLogs: func(log *logrus.Logger) {
@@ -761,7 +777,7 @@ func Test_LogsContainDoNotContain(t *testing.T) {
 			name: "should not contain but found custom message with params",
 			args: args{
 				tb:   &assertions.TBMock{},
-				msgs: []interface{}{"Dit not expect %d logs", 10},
+				msgs: []any{"Dit not expect %d logs", 10},
 				want: "here goes some unexpected log string",
 			},
 			updateLogs: func(log *logrus.Logger) {
@@ -808,9 +824,9 @@ func Test_LogsContainDoNotContain(t *testing.T) {
 func TestAssert_NotEmpty(t *testing.T) {
 	type args struct {
 		tb     *assertions.TBMock
-		input  interface{}
-		actual interface{}
-		msgs   []interface{}
+		input  any
+		actual any
+		msgs   []any
 	}
 	tests := []struct {
 		name        string

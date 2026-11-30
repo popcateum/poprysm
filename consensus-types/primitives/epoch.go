@@ -1,33 +1,25 @@
-package types
+package primitives
 
 import (
 	"fmt"
 
-	fssz "github.com/prysmaticlabs/fastssz"
-	"github.com/prysmaticlabs/prysm/v3/math"
+	"github.com/OffchainLabs/methodical-ssz/ssz"
+	"github.com/OffchainLabs/prysm/v7/math"
 )
 
-var _ fssz.HashRoot = (Epoch)(0)
-var _ fssz.Marshaler = (*Epoch)(nil)
-var _ fssz.Unmarshaler = (*Epoch)(nil)
+var _ ssz.HashRoot = (Epoch)(0)
+var _ ssz.Marshaler = (*Epoch)(nil)
+var _ ssz.Unmarshaler = (*Epoch)(nil)
 
 // Epoch represents a single epoch.
 type Epoch uint64
-
-// MaxEpoch compares two epochs and returns the greater one.
-func MaxEpoch(a, b Epoch) Epoch {
-	if a > b {
-		return a
-	}
-	return b
-}
 
 // Mul multiplies epoch by x.
 // In case of arithmetic issues (overflow/underflow/div by zero) panic is thrown.
 func (e Epoch) Mul(x uint64) Epoch {
 	res, err := e.SafeMul(x)
 	if err != nil {
-		panic(err.Error())
+		panic(err.Error()) // lint:nopanic -- Panic is communicated in the godoc commentary.
 	}
 	return res
 }
@@ -44,7 +36,7 @@ func (e Epoch) SafeMul(x uint64) (Epoch, error) {
 func (e Epoch) Div(x uint64) Epoch {
 	res, err := e.SafeDiv(x)
 	if err != nil {
-		panic(err.Error())
+		panic(err.Error()) // lint:nopanic -- Panic is communicated in the godoc commentary.
 	}
 	return res
 }
@@ -61,7 +53,7 @@ func (e Epoch) SafeDiv(x uint64) (Epoch, error) {
 func (e Epoch) Add(x uint64) Epoch {
 	res, err := e.SafeAdd(x)
 	if err != nil {
-		panic(err.Error())
+		panic(err.Error()) // lint:nopanic -- Panic is communicated in the godoc commentary.
 	}
 	return res
 }
@@ -90,7 +82,7 @@ func (e Epoch) SafeAddEpoch(x Epoch) (Epoch, error) {
 func (e Epoch) Sub(x uint64) Epoch {
 	res, err := e.SafeSub(x)
 	if err != nil {
-		panic(err.Error())
+		panic(err.Error()) // lint:nopanic -- Panic is communicated in the godoc commentary.
 	}
 	return res
 }
@@ -107,7 +99,7 @@ func (e Epoch) SafeSub(x uint64) (Epoch, error) {
 func (e Epoch) Mod(x uint64) Epoch {
 	res, err := e.SafeMod(x)
 	if err != nil {
-		panic(err.Error())
+		panic(err.Error()) // lint:nopanic -- Panic is communicated in the godoc commentary.
 	}
 	return res
 }
@@ -121,11 +113,11 @@ func (e Epoch) SafeMod(x uint64) (Epoch, error) {
 
 // HashTreeRoot --
 func (e Epoch) HashTreeRoot() ([32]byte, error) {
-	return fssz.HashWithDefaultHasher(e)
+	return ssz.HashWithDefaultHasher(e)
 }
 
 // HashTreeRootWith --
-func (e Epoch) HashTreeRootWith(hh *fssz.Hasher) error {
+func (e Epoch) HashTreeRootWith(hh *ssz.Hasher) error {
 	hh.PutUint64(uint64(e))
 	return nil
 }
@@ -135,7 +127,7 @@ func (e *Epoch) UnmarshalSSZ(buf []byte) error {
 	if len(buf) != e.SizeSSZ() {
 		return fmt.Errorf("expected buffer of length %d received %d", e.SizeSSZ(), len(buf))
 	}
-	*e = Epoch(fssz.UnmarshallUint64(buf))
+	*e = Epoch(UnmarshalUint64(buf))
 	return nil
 }
 
@@ -150,7 +142,7 @@ func (e *Epoch) MarshalSSZTo(dst []byte) ([]byte, error) {
 
 // MarshalSSZ --
 func (e *Epoch) MarshalSSZ() ([]byte, error) {
-	marshalled := fssz.MarshalUint64([]byte{}, uint64(*e))
+	marshalled := MarshalUint64([]byte{}, uint64(*e))
 	return marshalled, nil
 }
 

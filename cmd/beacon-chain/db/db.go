@@ -1,20 +1,17 @@
 package db
 
 import (
-	beacondb "github.com/prysmaticlabs/prysm/v3/beacon-chain/db"
-	"github.com/prysmaticlabs/prysm/v3/cmd"
-	"github.com/prysmaticlabs/prysm/v3/runtime/tos"
-	"github.com/sirupsen/logrus"
+	beacondb "github.com/OffchainLabs/prysm/v7/beacon-chain/db"
+	"github.com/OffchainLabs/prysm/v7/cmd"
+	"github.com/OffchainLabs/prysm/v7/runtime/tos"
 	"github.com/urfave/cli/v2"
 )
-
-var log = logrus.WithField("prefix", "db")
 
 // Commands for interacting with a beacon chain database.
 var Commands = &cli.Command{
 	Name:     "db",
 	Category: "db",
-	Usage:    "defines commands for interacting with the Ethereum Beacon Node database",
+	Usage:    "Defines commands for interacting with the Ethereum Beacon Node database",
 	Subcommands: []*cli.Command{
 		{
 			Name:        "restore",
