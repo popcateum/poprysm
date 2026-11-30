@@ -18,8 +18,17 @@ import (
 	"github.com/OffchainLabs/prysm/v7/io/file"
 	"github.com/OffchainLabs/prysm/v7/testing/assert"
 	"github.com/OffchainLabs/prysm/v7/testing/require"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"gopkg.in/yaml.v2"
 )
+
+func TestUnmarshalConfigCRLF(t *testing.T) {
+	hook := logtest.NewGlobal()
+	cfg, err := params.UnmarshalConfig([]byte("GENESIS_FORK_VERSION: 0x909ca700\r\n"), params.MainnetConfig().Copy())
+	require.NoError(t, err)
+	require.DeepEqual(t, []byte{0x90, 0x9c, 0xa7, 0x00}, cfg.GenesisForkVersion)
+	assert.LogsDoNotContain(t, hook, "Failed to decode hex string")
+}
 
 // Variables defined in the placeholderFields will not be tested in `TestLoadConfigFile`.
 // These are variables that we don't use in Prysm. (i.e. future hardfork, light client... etc)

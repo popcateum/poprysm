@@ -67,7 +67,7 @@ func UnmarshalConfig(yamlFile []byte, conf *BeaconChainConfig) (*BeaconChainConf
 	// sets so the one left at its preset default can be derived from the other.
 	hasSecondsPerSlot, hasSlotDurationMs := false, false
 	// Convert 0x hex inputs to fixed bytes arrays
-	lines := strings.Split(string(yamlFile), "\n")
+	lines := strings.Split(strings.ReplaceAll(string(yamlFile), "\r\n", "\n"), "\n")
 	if conf == nil {
 		if isMinimal(lines) {
 			conf = MinimalSpecConfig().Copy()

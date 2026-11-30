@@ -1553,8 +1553,8 @@ def prysm_deps():
     go_repository(
         name = "com_github_herumi_bls_eth_go_binary",
         importpath = "github.com/herumi/bls-eth-go-binary",
-        sum = "h1:9eeW3EA4epCb7FIHt2luENpAW69MvKGL5jieHlBiP+w=",
-        version = "v1.31.0",
+        sum = "h1:FbSbbNiWmuR9CWkMzFQWT5yujSn4wof48TnAlMUTm9s=",
+        version = "v1.32.1",
     )
     go_repository(
         name = "com_github_holiman_billy",
