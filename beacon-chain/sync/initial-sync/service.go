@@ -18,6 +18,7 @@ import (
 	"github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p"
 	"github.com/prysmaticlabs/prysm/v3/cmd/beacon-chain/flags"
 	"github.com/prysmaticlabs/prysm/v3/config/params"
+	"github.com/prysmaticlabs/prysm/v3/consensus-types/interfaces"
 	"github.com/prysmaticlabs/prysm/v3/runtime"
 	prysmTime "github.com/prysmaticlabs/prysm/v3/time"
 	"github.com/prysmaticlabs/prysm/v3/time/slots"
@@ -32,10 +33,15 @@ type blockchainService interface {
 	blockchain.ChainInfoFetcher
 }
 
+type syncDatabase interface {
+	db.ReadOnlyDatabase
+	HeadBlock(context.Context) (interfaces.SignedBeaconBlock, error)
+}
+
 // Config to set up the initial sync service.
 type Config struct {
 	P2P           p2p.P2P
-	DB            db.ReadOnlyDatabase
+	DB            syncDatabase
 	Chain         blockchainService
 	StateNotifier statefeed.Notifier
 	BlockNotifier blockfeed.Notifier
@@ -87,6 +93,9 @@ func (s *Service) Start() {
 		log.WithField("genesisTime", genesis).Info("Genesis time has not arrived - not syncing")
 		return
 	}
+	if err := s.replaySavedHead(s.ctx); err != nil {
+		log.WithError(err).Warn("Could not replay saved beacon head; continuing peer sync")
+	}
 	currentSlot := slots.Since(genesis)
 	if slots.ToEpoch(currentSlot) == 0 {
 		log.WithField("genesisTime", genesis).Info("Chain started within the last epoch - not syncing")
@@ -95,8 +104,8 @@ func (s *Service) Start() {
 	}
 	s.chainStarted.Set()
 	log.Info("Starting initial chain sync...")
-	// Are we already in sync, or close to it?
-	if slots.ToEpoch(s.cfg.Chain.HeadSlot()) == slots.ToEpoch(currentSlot) {
+	// An older validated head may be the tip of a paused chain. Confirm it with peers.
+	if s.cfg.Chain.HeadSlot() == currentSlot {
 		log.Info("Already synced to the current chain head")
 		s.markSynced(genesis)
 		return
@@ -170,7 +179,7 @@ func (s *Service) waitForMinimumPeers() {
 	for {
 		cp := s.cfg.Chain.FinalizedCheckpt()
 		_, peers := s.cfg.P2P.Peers().BestNonFinalized(flags.Get().MinimumSyncPeers, cp.Epoch)
-		if len(peers) >= required {
+		if len(peers) >= required || s.peersConfirmHead(s.ctx) {
 			break
 		}
 		log.WithFields(logrus.Fields{

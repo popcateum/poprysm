@@ -1060,3 +1060,47 @@ func createPeer(t *testing.T, p *peers.Status, addr ma.Multiaddr,
 	p.SetConnectionState(id, state)
 	return id
 }
+
+func TestStatus_ConfirmedHead(t *testing.T) {
+	newStatus := func() *pb.Status {
+		return &pb.Status{ForkDigest: []byte{1, 2, 3, 4}, HeadSlot: 125, HeadRoot: make([]byte, 32), FinalizedEpoch: 1, FinalizedRoot: make([]byte, 32)}
+	}
+	p := peers.NewStatus(context.Background(), &peers.StatusConfig{PeerLimit: 10, ScorerParams: &scorers.Config{}})
+	local := newStatus()
+	since := time.Now().Add(-time.Second)
+	assert.Equal(t, false, p.ConfirmedHead(local, 0, since))
+	id := addPeer(t, p, peers.PeerConnected)
+	p.SetChainState(id, newStatus())
+	assert.Equal(t, true, p.ConfirmedHead(local, 0, since))
+	assert.Equal(t, false, p.ConfirmedHead(local, 2, since))
+	assert.Equal(t, false, p.ConfirmedHead(local, 1, time.Now().Add(time.Second)))
+	p.SetConnectionState(id, peers.PeerDisconnected)
+	assert.Equal(t, false, p.ConfirmedHead(local, 1, since))
+	p.SetConnectionState(id, peers.PeerConnected)
+	other := addPeer(t, p, peers.PeerConnected)
+	for _, tc := range []struct {
+		name string
+		edit func(*pb.Status)
+		want bool
+	}{
+		{"ahead", func(s *pb.Status) { s.HeadSlot++ }, false},
+		{"different block", func(s *pb.Status) { s.HeadRoot[0]++ }, false},
+		{"different finalized root", func(s *pb.Status) { s.FinalizedRoot[0]++ }, false},
+		{"newer finality", func(s *pb.Status) { s.FinalizedEpoch++ }, false},
+		{"same head behind finality", func(s *pb.Status) { s.FinalizedEpoch-- }, false},
+		{"lagging peer", func(s *pb.Status) { s.HeadSlot-- }, true},
+		{"different network", func(s *pb.Status) { s.ForkDigest[0]++; s.HeadSlot++ }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStatus()
+			tc.edit(s)
+			p.SetChainState(other, s)
+			assert.Equal(t, tc.want, p.ConfirmedHead(local, 1, since))
+			assert.Equal(t, false, p.ConfirmedHead(local, 2, since))
+		})
+	}
+	p.SetChainState(other, newStatus())
+	assert.Equal(t, true, p.ConfirmedHead(local, 2, since))
+	p.Scorers().PeerStatusScorer().SetPeerStatus(other, newStatus(), context.Canceled)
+	assert.Equal(t, false, p.ConfirmedHead(local, 2, since))
+}

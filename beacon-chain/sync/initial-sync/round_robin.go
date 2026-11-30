@@ -10,6 +10,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/paulbellamy/ratecounter"
 	"github.com/prysmaticlabs/prysm/v3/beacon-chain/core/transition"
+	"github.com/prysmaticlabs/prysm/v3/config/params"
 	"github.com/prysmaticlabs/prysm/v3/consensus-types/interfaces"
 	types "github.com/prysmaticlabs/prysm/v3/consensus-types/primitives"
 	"github.com/prysmaticlabs/prysm/v3/time/slots"
@@ -80,9 +81,7 @@ func (s *Service) syncToFinalizedEpoch(ctx context.Context, genesis time.Time) e
 		return err
 	}
 
-	for data := range queue.fetchedData {
-		s.processFetchedData(ctx, genesis, s.cfg.Chain.HeadSlot(), data)
-	}
+	s.consumeQueue(ctx, queue, genesis, s.processFetchedData)
 
 	log.WithFields(logrus.Fields{
 		"syncedSlot":  s.cfg.Chain.HeadSlot(),
@@ -108,9 +107,7 @@ func (s *Service) syncToNonFinalizedEpoch(ctx context.Context, genesis time.Time
 	if err := queue.start(); err != nil {
 		return err
 	}
-	for data := range queue.fetchedData {
-		s.processFetchedDataRegSync(ctx, genesis, s.cfg.Chain.HeadSlot(), data)
-	}
+	s.consumeQueue(ctx, queue, genesis, s.processFetchedDataRegSync)
 	log.WithFields(logrus.Fields{
 		"syncedSlot":  s.cfg.Chain.HeadSlot(),
 		"currentSlot": slots.Since(genesis),
@@ -120,6 +117,29 @@ func (s *Service) syncToNonFinalizedEpoch(ctx context.Context, genesis time.Time
 	}
 
 	return nil
+}
+
+// Check peer agreement on the consumer goroutine, between block validations.
+// A paused chain may have no more batches to wake the consumer.
+func (s *Service) consumeQueue(ctx context.Context, q *blocksQueue, genesis time.Time, process func(context.Context, time.Time, types.Slot, *blocksQueueFetchedData)) {
+	ticker := time.NewTicker(time.Duration(params.BeaconConfig().SecondsPerSlot) * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case data, ok := <-q.fetchedData:
+			if !ok {
+				return
+			}
+			process(ctx, genesis, s.cfg.Chain.HeadSlot(), data)
+		case <-ticker.C:
+			if s.peersConfirmHead(ctx) {
+				log.WithField("slot", s.cfg.Chain.HeadSlot()).Info("Connected peers confirm the validated stored head and finalized checkpoint")
+				return
+			}
+		}
+	}
 }
 
 // processFetchedData processes data received from queue.

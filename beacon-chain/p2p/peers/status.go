@@ -23,6 +23,7 @@
 package peers
 
 import (
+	"bytes"
 	"context"
 	"math"
 	"sort"
@@ -193,6 +194,31 @@ func (p *Status) SetChainState(pid peer.ID, chainState *pb.Status) {
 // This will error if there is no known chain state for the peer.
 func (p *Status) ChainState(pid peer.ID) (*pb.Status, error) {
 	return p.scorers.PeerStatusScorer().PeerStatus(pid)
+}
+
+// ConfirmedHead reports whether fresh, validated statuses corroborate the local
+// head and finalized checkpoint. A newer head or conflicting checkpoint must
+// be resolved by normal sync before validator duties can resume.
+func (p *Status) ConfirmedHead(local *pb.Status, minPeers int, since time.Time) bool {
+	p.store.RLock()
+	defer p.store.RUnlock()
+	matches := 0
+	for id, data := range p.store.Peers() {
+		s := data.ChainState
+		if data.ConnState != PeerConnected || s == nil || data.ChainStateValidationError != nil ||
+			data.ChainStateLastUpdated.Before(since) || p.isBad(id) || !bytes.Equal(s.ForkDigest, local.ForkDigest) {
+			continue
+		}
+		if s.HeadSlot > local.HeadSlot || s.FinalizedEpoch > local.FinalizedEpoch ||
+			(s.HeadSlot == local.HeadSlot && (!bytes.Equal(s.HeadRoot, local.HeadRoot) || s.FinalizedEpoch != local.FinalizedEpoch)) ||
+			(s.FinalizedEpoch == local.FinalizedEpoch && !bytes.Equal(s.FinalizedRoot, local.FinalizedRoot)) {
+			return false
+		}
+		if s.HeadSlot == local.HeadSlot && s.FinalizedEpoch == local.FinalizedEpoch {
+			matches++
+		}
+	}
+	return matches > 0 && matches >= minPeers
 }
 
 // IsActive checks if a peers is active and returns the result appropriately.
