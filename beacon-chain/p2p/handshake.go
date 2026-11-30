@@ -21,6 +21,11 @@ const (
 	timeForStatus = 10 * time.Second
 )
 
+// IsStreamClosed reports a transport interruption while exchanging an RPC.
+func IsStreamClosed(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, network.ErrReset)
+}
+
 func peerMultiaddrString(conn network.Conn) string {
 	return fmt.Sprintf("%s/p2p/%s", conn.RemoteMultiaddr().String(), conn.RemotePeer().String())
 }
@@ -141,8 +146,13 @@ func (s *Service) AddConnectionHandler(reqFunc, goodByeFunc func(ctx context.Con
 					return
 				}
 
-				if err := reqFunc(context.TODO(), conn.RemotePeer()); err != nil && err != io.EOF {
+				if err := reqFunc(context.TODO(), conn.RemotePeer()); err != nil {
 					log.WithError(err).Trace("Handshake failed")
+					if IsStreamClosed(err) {
+						// The peer can retry on a fresh connection without a Goodbye backoff.
+						_ = conn.Close()
+						return
+					}
 					disconnectFromPeer()
 					return
 				}

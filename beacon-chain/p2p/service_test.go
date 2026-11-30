@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"fmt"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -380,5 +381,33 @@ func TestService_connectWithPeer(t *testing.T) {
 				require.NoError(t, err)
 			}
 		})
+	}
+}
+
+func TestInterruptedStatusHandshake(t *testing.T) {
+	local, _, _ := createHost(t, 0)
+	defer local.Close()
+	remote, _, _ := createHost(t, 0)
+	defer remote.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s := &Service{host: local, peers: peers.NewStatus(ctx, &peers.StatusConfig{ScorerParams: &scorers.Config{}})}
+	goodbye := make(chan struct{}, 1)
+	disconnected := make(chan struct{}, 1)
+	s.AddConnectionHandler(func(context.Context, peer.ID) error { return io.EOF }, func(context.Context, peer.ID) error {
+		goodbye <- struct{}{}
+		return nil
+	})
+	s.AddDisconnectionHandler(func(context.Context, peer.ID) error {
+		disconnected <- struct{}{}
+		return nil
+	})
+	require.NoError(t, local.Connect(ctx, peer.AddrInfo{ID: remote.ID(), Addrs: remote.Addrs()}))
+	select {
+	case <-goodbye:
+		t.Fatal("sent a Goodbye for an interrupted handshake")
+	case <-ctx.Done():
+		t.Fatal("retained a connection without a complete Status")
+	case <-disconnected:
 	}
 }

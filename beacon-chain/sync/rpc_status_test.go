@@ -34,6 +34,77 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+func TestPeerResponseInterrupted(t *testing.T) {
+	for _, topic := range []string{p2p.RPCStatusTopicV1, p2p.RPCMetaDataTopicV1, p2p.RPCMetaDataTopicV2} {
+		t.Run(topic, func(t *testing.T) {
+			genesis := time.Now()
+			if topic == p2p.RPCMetaDataTopicV2 {
+				params.SetupTestConfigCleanup(t)
+				cfg := params.BeaconConfig().Copy()
+				cfg.AltairForkEpoch = 1
+				cfg.InitializeForkSchedule()
+				params.OverrideBeaconConfig(cfg)
+				genesis = genesis.Add(-oneEpoch())
+			}
+			client, server := p2ptest.NewTestP2P(t), p2ptest.NewTestP2P(t)
+			defer client.BHost.Close()
+			defer server.BHost.Close()
+			client.Connect(server)
+			id := server.PeerID()
+			client.Peers().Add(nil, id, nil, network.DirOutbound)
+			s := &Service{cfg: &config{
+				p2p: client,
+				chain: &mock.ChainService{
+					Genesis: genesis, FinalizedCheckPoint: &ethpb.Checkpoint{Root: make([]byte, 32)},
+				},
+			}}
+			explicitError, err := createErrorResponse(responseCodeInvalidRequest, "EOF", client)
+			require.NoError(t, err)
+			var wantCount int
+			for _, tc := range []struct {
+				name   string
+				wire   []byte
+				closed bool
+			}{
+				{"before code", nil, true},
+				{"after success", []byte{0}, true},
+				{"partial length", []byte{0, 0x80}, true},
+				{"partial snappy frame", []byte{0, 16, 0xff, 6, 0, 0, 's'}, true},
+				{"partial error response", []byte{2, 16, 0xff, 6}, true},
+				{"malformed snappy identifier", []byte{0, 16, 0xff, 6, 0, 0, 'b', 'a', 'd', 'b', 'a', 'd'}, false},
+				{"peer error named EOF", explicitError, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					server.BHost.SetStreamHandler(protocol.ID(topic+client.Encoding().ProtocolSuffix()), func(stream network.Stream) {
+						defer stream.Close()
+						if topic == p2p.RPCStatusTopicV1 {
+							assert.NoError(t, server.Encoding().DecodeWithMaxLength(stream, new(ethpb.Status)))
+						}
+						if len(tc.wire) > 0 {
+							_, err := stream.Write(tc.wire)
+							assert.NoError(t, err)
+						}
+					})
+					var err error
+					if topic == p2p.RPCStatusTopicV1 {
+						err = s.reValidatePeer(context.Background(), id)
+					} else {
+						_, err = s.sendMetaDataRequest(context.Background(), id)
+					}
+					require.NotNil(t, err)
+					require.Equal(t, tc.closed, p2p.IsStreamClosed(err), "%v", err)
+					if !tc.closed {
+						wantCount++
+					}
+					count, err := client.Peers().Scorers().BadResponsesScorer().Count(id)
+					require.NoError(t, err)
+					require.Equal(t, wantCount, count)
+				})
+			}
+		})
+	}
+}
+
 func TestStatusRPCHandler_Disconnects_OnForkVersionMismatch(t *testing.T) {
 	p1 := p2ptest.NewTestP2P(t)
 	p2 := p2ptest.NewTestP2P(t)

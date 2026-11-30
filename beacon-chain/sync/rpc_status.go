@@ -59,7 +59,7 @@ func (s *Service) maintainPeerStatuses() {
 				if prysmTime.Now().After(lastUpdated.Add(interval)) {
 					if err := s.reValidatePeer(s.ctx, id); err != nil {
 						log.WithField("peer", id).WithError(err).Debug("Could not revalidate peer")
-						s.cfg.p2p.Peers().Scorers().BadResponsesScorer().Increment(id)
+						s.scoreResponseError(id, err)
 					}
 				}
 			}(pid)
@@ -150,9 +150,10 @@ func (s *Service) sendRPCStatusRequest(ctx context.Context, id peer.ID) error {
 	}
 	defer closeStream(stream, log)
 
-	code, errMsg, err := ReadStatusCode(stream, s.cfg.p2p.Encoding())
+	response := peerResponseStream{stream}
+	code, errMsg, err := ReadStatusCode(response, s.cfg.p2p.Encoding())
 	if err != nil {
-		s.cfg.p2p.Peers().Scorers().BadResponsesScorer().Increment(stream.Conn().RemotePeer())
+		s.scoreResponseError(id, err)
 		return err
 	}
 
@@ -161,8 +162,8 @@ func (s *Service) sendRPCStatusRequest(ctx context.Context, id peer.ID) error {
 		return errors.New(errMsg)
 	}
 	msg := &pb.Status{}
-	if err := s.cfg.p2p.Encoding().DecodeWithMaxLength(stream, msg); err != nil {
-		s.cfg.p2p.Peers().Scorers().BadResponsesScorer().Increment(stream.Conn().RemotePeer())
+	if err := s.cfg.p2p.Encoding().DecodeWithMaxLength(response, msg); err != nil {
+		s.scoreResponseError(id, err)
 		return err
 	}
 

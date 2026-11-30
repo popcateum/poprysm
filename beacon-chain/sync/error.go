@@ -3,9 +3,12 @@ package sync
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
 
 	libp2pcore "github.com/libp2p/go-libp2p/core"
 	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p"
 	"github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/encoder"
 	"github.com/prysmaticlabs/prysm/v3/beacon-chain/p2p/types"
@@ -16,6 +19,24 @@ import (
 var responseCodeSuccess = byte(0x00)
 var responseCodeInvalidRequest = byte(0x01)
 var responseCodeServerError = byte(0x02)
+
+// Preserve a transport EOF through Snappy, which otherwise converts an EOF
+// partway through a compressed frame into the same error as malformed data.
+type peerResponseStream struct{ network.Stream }
+
+func (s peerResponseStream) Read(p []byte) (int, error) {
+	n, err := s.Stream.Read(p)
+	if err == io.EOF || err == io.ErrUnexpectedEOF {
+		return n, fmt.Errorf("peer response interrupted: %w", err)
+	}
+	return n, err
+}
+
+func (s *Service) scoreResponseError(id peer.ID, err error) {
+	if !p2p.IsStreamClosed(err) {
+		s.cfg.p2p.Peers().Scorers().BadResponsesScorer().Increment(id)
+	}
+}
 
 func (s *Service) generateErrorResponse(code byte, reason string) ([]byte, error) {
 	return createErrorResponse(code, reason, s.cfg.p2p)
