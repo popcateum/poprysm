@@ -44,7 +44,7 @@ jobs:
       - name: Build, test and package
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-popcateum([.][0-9]+)?$ ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           test "$(go env GOOS)/$(go env GOARCH)" = "$TARGET_OS/$TARGET_ARCH"
           version_pkg=github.com/OffchainLabs/prysm/v7/runtime/version
           ldflags="-linkmode=external -X $version_pkg.gitTag=$RELEASE_TAG -X $version_pkg.gitCommit=$GITHUB_SHA"

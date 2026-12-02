@@ -22,7 +22,7 @@ var clientName = "Prysm"
 func UsePoprysm() {
 	clientName = "Poprysm"
 	if gitTag == "Unknown" || gitTag == "{STABLE_GIT_TAG}" {
-		gitTag = "v7.3.2-popcateum-dev"
+		gitTag = "v7.3.2"
 	}
 }
 
