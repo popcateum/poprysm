@@ -291,4 +291,15 @@ func InitializeDataMaps() {
 			return &ethpb.DataColumnSidecarGloas{}, nil
 		},
 	}
+	if cfg := params.BeaconConfig(); cfg.HasPoppingFork() {
+		popping, fulu := bytesutil.ToBytes4(cfg.PoppingForkVersion), bytesutil.ToBytes4(cfg.FuluForkVersion)
+		BlockMap[popping] = BlockMap[fulu]
+		MetaDataMap[popping] = MetaDataMap[fulu]
+		AttestationMap[popping] = AttestationMap[fulu]
+		AggregateAttestationMap[popping] = AggregateAttestationMap[fulu]
+		AttesterSlashingMap[popping] = AttesterSlashingMap[fulu]
+		LightClientOptimisticUpdateMap[popping] = LightClientOptimisticUpdateMap[fulu]
+		LightClientFinalityUpdateMap[popping] = LightClientFinalityUpdateMap[fulu]
+		DataColumnSidecarMap[popping] = DataColumnSidecarMap[fulu]
+	}
 }

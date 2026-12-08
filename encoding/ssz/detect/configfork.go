@@ -13,7 +13,6 @@ import (
 	"github.com/OffchainLabs/prysm/v7/consensus-types/blocks"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/interfaces"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
-	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
 	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
 	"github.com/OffchainLabs/prysm/v7/runtime/version"
 	"github.com/OffchainLabs/prysm/v7/time/slots"
@@ -72,27 +71,8 @@ func FromForkVersion(cv [fieldparams.VersionLength]byte) (*VersionedUnmarshaler,
 	if err != nil {
 		return nil, err
 	}
-	var fork int
-	switch cv {
-	case bytesutil.ToBytes4(cfg.GenesisForkVersion):
-		fork = version.Phase0
-	case bytesutil.ToBytes4(cfg.AltairForkVersion):
-		fork = version.Altair
-	case bytesutil.ToBytes4(cfg.BellatrixForkVersion):
-		fork = version.Bellatrix
-	case bytesutil.ToBytes4(cfg.CapellaForkVersion):
-		fork = version.Capella
-	case bytesutil.ToBytes4(cfg.DenebForkVersion):
-		fork = version.Deneb
-	case bytesutil.ToBytes4(cfg.ElectraForkVersion):
-		fork = version.Electra
-	case bytesutil.ToBytes4(cfg.FuluForkVersion):
-		fork = version.Fulu
-	case bytesutil.ToBytes4(cfg.GloasForkVersion):
-		fork = version.Gloas
-	case bytesutil.ToBytes4(cfg.HezeForkVersion):
-		fork = version.Heze
-	default:
+	fork, ok := params.ConfigForkVersions(cfg)[cv]
+	if !ok {
 		return nil, errors.Wrapf(ErrForkNotFound, "version=%#x", cv)
 	}
 	return &VersionedUnmarshaler{

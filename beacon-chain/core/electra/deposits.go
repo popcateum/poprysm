@@ -263,7 +263,8 @@ func ProcessPendingDeposits(ctx context.Context, st state.BeaconState, activeBal
 	}
 
 	// constants & initializations
-	nextEpoch := slots.ToEpoch(st.Slot()) + 1
+	epoch := slots.ToEpoch(st.Slot())
+	nextEpoch := epoch + 1
 	processedAmount := uint64(0)
 	nextDepositIndex := uint64(0)
 	isChurnLimitReached := false
@@ -275,7 +276,8 @@ func ProcessPendingDeposits(ctx context.Context, st state.BeaconState, activeBal
 	if err != nil {
 		return errors.Wrap(err, "could not get deposit balance to consume")
 	}
-	availableForProcessing := depBalToConsume + helpers.ActivationChurnLimitForVersion(st.Version(), activeBalance)
+	churn, maxDeposits := pendingDepositLimits(epoch, st.Version(), activeBalance)
+	availableForProcessing := depBalToConsume + churn
 
 	finalizedSlot, err := slots.EpochStart(st.FinalizedCheckpoint().Epoch)
 	if err != nil {
@@ -310,7 +312,7 @@ func ProcessPendingDeposits(ctx context.Context, st state.BeaconState, activeBal
 		}
 
 		// Check if number of processed deposits has not reached the limit, otherwise, stop processing.
-		if nextDepositIndex >= params.BeaconConfig().MaxPendingDepositsPerEpoch {
+		if nextDepositIndex >= maxDeposits {
 			break
 		}
 
@@ -374,6 +376,18 @@ func ProcessPendingDeposits(ctx context.Context, st state.BeaconState, activeBal
 		return st.SetDepositBalanceToConsume(availableForProcessing - primitives.Gwei(processedAmount))
 	}
 	return st.SetDepositBalanceToConsume(0)
+}
+
+// pendingDepositLimits returns this epoch's fresh budget before any carried deposit balance.
+func pendingDepositLimits(epoch primitives.Epoch, stateVersion int, activeBalance primitives.Gwei) (primitives.Gwei, uint64) {
+	cfg := params.BeaconConfig()
+	if cfg.HasPoppingFork() && epoch >= cfg.PoppingForkEpoch {
+		unit := primitives.Gwei(cfg.GweiPerEth)
+		limit := activeBalance / params.PoppingDepositChurnLimitQuotient
+		limit -= limit % unit
+		return min(max(limit, params.PoppingMinDepositChurnLimit), params.PoppingMaxDepositChurnLimit), params.PoppingMaxPendingDepositsPerEpoch
+	}
+	return helpers.ActivationChurnLimitForVersion(stateVersion, activeBalance), cfg.MaxPendingDepositsPerEpoch
 }
 
 // batchProcessNewPendingDeposits should only be used to process new deposits that require validator registration

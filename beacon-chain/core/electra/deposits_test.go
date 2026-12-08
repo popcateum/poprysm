@@ -62,6 +62,56 @@ func TestProcessPendingDepositsMultiplesSameDeposits(t *testing.T) {
 	require.Equal(t, depositCount*amountETH, balance)
 }
 
+func TestPoppingPendingDeposits(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	cfg, err := params.PopcateumConfig()
+	require.NoError(t, err)
+	require.NoError(t, params.SetActive(cfg))
+	base, _ := util.DeterministicGenesisStateFulu(t, 128)
+	key := base.PubkeyAtIndex(0)
+	const unit = 1_000_000_000
+	for _, tc := range []struct {
+		name                   string
+		epoch                  primitives.Epoch
+		active, credit, amount uint64 // POP
+		want                   int
+		wantCredit             uint64 // POP
+	}{
+		{"last historical epoch", 4499, 80_000, 0, 32, 4, 0},
+		{"historical count cap", 4499, 80_000, 1920, 32, 16, 0},
+		{"first Popping epoch", 4500, 80_000, 0, 32, 64, 0},
+		{"existing credit", 4500, 80_000, 1920, 32, 100, 0},
+		{"count cap", 4501, 1_638_400, 0, 32, 100, 0},
+		{"whole POP rounding", 4501, 2_097_151, 0, 2048, 1, 2047},
+		{"linear growth", 4501, 2_097_152, 0, 2048, 2, 0},
+		{"ceiling", 4501, 4_194_304, 0, 2048, 4, 0},
+		{"above ceiling", 4501, 20_000_000, 0, 2048, 4, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := base.Copy()
+			require.NoError(t, st.SetSlot(primitives.Slot(tc.epoch+1)*cfg.SlotsPerEpoch-1))
+			deposits := make([]*eth.PendingDeposit, 110)
+			for i := range deposits {
+				deposits[i] = &eth.PendingDeposit{PublicKey: key[:], Amount: tc.amount * unit}
+			}
+			require.NoError(t, st.SetPendingDeposits(deposits))
+			require.NoError(t, st.SetDepositBalanceToConsume(primitives.Gwei(tc.credit*unit)))
+			initial, err := st.BalanceAtIndex(0)
+			require.NoError(t, err)
+			require.NoError(t, electra.ProcessPendingDeposits(t.Context(), st, primitives.Gwei(tc.active*unit)))
+			left, err := st.PendingDeposits()
+			require.NoError(t, err)
+			require.Equal(t, len(deposits)-tc.want, len(left))
+			balance, err := st.BalanceAtIndex(0)
+			require.NoError(t, err)
+			require.Equal(t, initial+uint64(tc.want)*tc.amount*unit, balance)
+			credit, err := st.DepositBalanceToConsume()
+			require.NoError(t, err)
+			require.Equal(t, primitives.Gwei(tc.wantCredit*unit), credit)
+		})
+	}
+}
+
 func TestProcessPendingDeposits(t *testing.T) {
 	tests := []struct {
 		name    string

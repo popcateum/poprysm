@@ -12,6 +12,36 @@ import (
 	"github.com/OffchainLabs/prysm/v7/testing/require"
 )
 
+func TestPoppingWireTypes(t *testing.T) {
+	t.Cleanup(InitializeDataMaps)
+	params.SetupTestConfigCleanup(t)
+	cfg, err := params.PopcateumConfig()
+	require.NoError(t, err)
+	require.NoError(t, params.SetActive(cfg))
+	InitializeDataMaps()
+	fulu, popping := [4]byte(cfg.FuluForkVersion), [4]byte(cfg.PoppingForkVersion)
+	checkWireFactory(t, BlockMap, fulu, popping)
+	checkWireFactory(t, MetaDataMap, fulu, popping)
+	checkWireFactory(t, AttestationMap, fulu, popping)
+	checkWireFactory(t, AggregateAttestationMap, fulu, popping)
+	checkWireFactory(t, AttesterSlashingMap, fulu, popping)
+	checkWireFactory(t, LightClientOptimisticUpdateMap, fulu, popping)
+	checkWireFactory(t, LightClientFinalityUpdateMap, fulu, popping)
+	checkWireFactory(t, DataColumnSidecarMap, fulu, popping)
+}
+
+func checkWireFactory[T any](t *testing.T, factories map[[4]byte]func() (T, error), fulu, popping [4]byte) {
+	t.Helper()
+	if factories[fulu] == nil || factories[popping] == nil {
+		t.Fatalf("missing wire type for %x or %x", fulu, popping)
+	}
+	want, err := factories[fulu]()
+	require.NoError(t, err)
+	got, err := factories[popping]()
+	require.NoError(t, err)
+	require.Equal(t, reflect.TypeOf(want), reflect.TypeOf(got))
+}
+
 func TestInitializeDataMaps_LightClientForks(t *testing.T) {
 	params.SetupTestConfigCleanup(t)
 	InitializeDataMaps()

@@ -1,6 +1,6 @@
 # Poprysm
 
-Poprysm runs the Popcateum consensus layer, branded **Popcorn**. Its two commands are `poprysm beacon` and `poprysm validator`. This version is based on Prysm v7.3.2. It embeds the public state of the existing Popcateum beacon genesis and activates Capella, Deneb, Electra and Fulu on mainnet.
+Poprysm runs the Popcateum consensus layer, branded **Popcorn**. Its two commands are `poprysm beacon` and `poprysm validator`. This version is based on Prysm v7.3.2 and includes the mainnet Popping upgrade.
 
 ## Build
 
@@ -16,7 +16,7 @@ The upstream Docker cross-build accepts `make dist poprysm` on its supported bui
 
 ## Run on Popcateum mainnet
 
-Upgrade the execution and consensus clients after the Merge has finalized and before epoch 1500. Retain a consistent backup of the beacon DB, validator wallet and slashing-protection DB before opening them with the new clients. Preserve the node's existing data directories and JWT. For an external-disk installation on macOS, run
+Upgrade the beacon and validator binaries before epoch 4,500 (slot 144,000, December 9, 2026 at 08:52:18 UTC). Use gpop v1.17.12 for the matching beacon light-client schedule. Retain the existing data directories, JWT, validator wallet and slashing-protection history. For an external-disk installation on macOS, run
 
 ```sh
 ./build/bin/poprysm beacon --datadir "/Volumes/disk_1/chain/Popcateum/beacon" \
@@ -35,12 +35,15 @@ For an existing signer, point `--datadir` and `--wallet-dir` at the original dir
 
 ### Defaults
 
+Starting with epoch 4,500, each epoch adds a deposit budget of `floor(total active effective POP / 512)` whole POP, with a floor of 2,048 POP and a ceiling of 8,192 POP. Up to 100 pending deposit entries are processed in queue order per epoch. Finality checks and previously accumulated deposit credit carry across the fork. The first new budget is applied when slot 144,031 transitions to 144,032. Validator activation still requires 32 POP, compounding validators retain a 2,048 POP maximum effective balance, and exits and consolidations retain their own limits.
+
 | Setting | Popcateum mainnet |
 | --- | --- |
 | Slot / epoch | 6 seconds / 32 slots (192 seconds) |
 | Existing genesis | Unix time 1795942338, validators root `0x4ac30c0a8a8e768aa9c1d22ce6cc750dccc5dd7e36d6914c98a72e2b6a93c6d8` |
 | Genesis / Altair / Bellatrix | `0x909ca700` / `0x909ca701` at epoch 1 / `0x909ca702` at epoch 2 |
 | Capella / Deneb / Electra / Fulu | Epochs 1500 / 1510 / 1520 / 1530, fork versions `0x909ca703` through `0x909ca706` |
+| Popping | Epoch 4500, fork version `0x909ca709`, Fulu beacon API and SSZ schema |
 | Reward factor | 6,400 |
 | Execution chain and network ID | 1213 |
 | Deposit contract / first block scanned | `0x909ca70000000000000000000000000000000001` / 8,905,000 |

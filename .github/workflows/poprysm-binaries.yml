@@ -57,8 +57,8 @@ jobs:
             windows) ldflags+=" -extldflags=-static"; exe=poprysm.exe ;;
           esac
           go test -mod=readonly -ldflags "$ldflags" -tags "${tags:+$tags,}develop" \
-            ./cmd/poprysm ./beacon-chain/node/registration ./config/params ./genesis ./crypto/bls/blst ./validator/keymanager/derived \
-            -run '^(TestCommand|TestBeaconDNSBootnodes|TestUnmarshalConfigCRLF|TestPopcateumProductionGenesisAndSchedule|TestSignVerify|TestDerivationFromSeed)$'
+            ./cmd/poprysm ./beacon-chain/node/registration ./beacon-chain/core/electra ./beacon-chain/p2p/types ./config/params ./genesis ./crypto/bls/blst ./validator/keymanager/derived \
+            -run '^(TestCommand|TestBeaconDNSBootnodes|TestUnmarshalConfigCRLF|TestPoppingConfig|TestPoppingPendingDeposits|TestPoppingWireTypes|TestPopcateumProductionGenesisAndSchedule|TestPopcateumEmptySlotForkTransitions|TestSignVerify|TestDerivationFromSeed)$'
           mkdir -p package dist
           go build -mod=readonly -trimpath -ldflags "-s -w $ldflags" -tags "$tags" -o "package/$exe" ./cmd/poprysm
           test "$(./package/"$exe" --version)" = "Poprysm/$RELEASE_TAG/$GITHUB_SHA (Prysm v7.3.2)"

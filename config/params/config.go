@@ -213,10 +213,12 @@ type BeaconChainConfig struct {
 	ElectraForkEpoch     primitives.Epoch `yaml:"ELECTRA_FORK_EPOCH" spec:"true"`     // ElectraForkEpoch is used to represent the assigned fork epoch for electra.
 	FuluForkVersion      []byte           `yaml:"FULU_FORK_VERSION" spec:"true"`      // FuluForkVersion is used to represent the fork version for fulu.
 	FuluForkEpoch        primitives.Epoch `yaml:"FULU_FORK_EPOCH" spec:"true"`        // FuluForkEpoch is used to represent the assigned fork epoch for fulu.
-	GloasForkVersion     []byte           `yaml:"GLOAS_FORK_VERSION" spec:"true"`     // GloasForkVersion is used to represent the fork version for gloas.
-	GloasForkEpoch       primitives.Epoch `yaml:"GLOAS_FORK_EPOCH" spec:"true"`       // GloasForkEpoch is used to represent the assigned fork epoch for gloas.
-	HezeForkVersion      []byte           `yaml:"HEZE_FORK_VERSION" spec:"true"`      // HezeForkVersion is used to represent the fork version for heze.
-	HezeForkEpoch        primitives.Epoch `yaml:"HEZE_FORK_EPOCH" spec:"true"`        // HezeForkEpoch is used to represent the assigned fork epoch for heze.
+	PoppingForkVersion   []byte           `yaml:"POPPING_FORK_VERSION" spec:"true"`
+	PoppingForkEpoch     primitives.Epoch `yaml:"POPPING_FORK_EPOCH" spec:"true"`
+	GloasForkVersion     []byte           `yaml:"GLOAS_FORK_VERSION" spec:"true"` // GloasForkVersion is used to represent the fork version for gloas.
+	GloasForkEpoch       primitives.Epoch `yaml:"GLOAS_FORK_EPOCH" spec:"true"`   // GloasForkEpoch is used to represent the assigned fork epoch for gloas.
+	HezeForkVersion      []byte           `yaml:"HEZE_FORK_VERSION" spec:"true"`  // HezeForkVersion is used to represent the fork version for heze.
+	HezeForkEpoch        primitives.Epoch `yaml:"HEZE_FORK_EPOCH" spec:"true"`    // HezeForkEpoch is used to represent the assigned fork epoch for heze.
 
 	ForkVersionSchedule map[[fieldparams.VersionLength]byte]primitives.Epoch // Schedule of fork epochs by version.
 	ForkVersionNames    map[[fieldparams.VersionLength]byte]string           // Human-readable names of fork versions.
@@ -686,7 +688,7 @@ func entryWithForkDigest(entry NetworkScheduleEntry, b *BeaconChainConfig) (Netw
 var to4 = bytesutil.ToBytes4
 
 func initForkSchedule(b *BeaconChainConfig) *NetworkSchedule {
-	return newNetworkSchedule([]NetworkScheduleEntry{
+	entries := []NetworkScheduleEntry{
 		{Epoch: b.GenesisEpoch, isFork: true, ForkVersion: to4(b.GenesisForkVersion), VersionEnum: version.Phase0},
 		{Epoch: b.AltairForkEpoch, isFork: true, ForkVersion: to4(b.AltairForkVersion), VersionEnum: version.Altair},
 		{Epoch: b.BellatrixForkEpoch, isFork: true, ForkVersion: to4(b.BellatrixForkVersion), VersionEnum: version.Bellatrix},
@@ -694,9 +696,15 @@ func initForkSchedule(b *BeaconChainConfig) *NetworkSchedule {
 		{Epoch: b.DenebForkEpoch, isFork: true, ForkVersion: to4(b.DenebForkVersion), MaxBlobsPerBlock: uint64(b.DeprecatedMaxBlobsPerBlock), VersionEnum: version.Deneb},
 		{Epoch: b.ElectraForkEpoch, isFork: true, ForkVersion: to4(b.ElectraForkVersion), MaxBlobsPerBlock: uint64(b.DeprecatedMaxBlobsPerBlockElectra), VersionEnum: version.Electra},
 		{Epoch: b.FuluForkEpoch, isFork: true, ForkVersion: to4(b.FuluForkVersion), VersionEnum: version.Fulu},
-		{Epoch: b.GloasForkEpoch, isFork: true, ForkVersion: to4(b.GloasForkVersion), VersionEnum: version.Gloas},
-		{Epoch: b.HezeForkEpoch, isFork: true, ForkVersion: to4(b.HezeForkVersion), VersionEnum: version.Heze},
-	})
+	}
+	if b.HasPoppingFork() {
+		entries = append(entries, NetworkScheduleEntry{Epoch: b.PoppingForkEpoch, isFork: true, ForkVersion: to4(b.PoppingForkVersion), VersionEnum: version.Fulu})
+	}
+	entries = append(entries,
+		NetworkScheduleEntry{Epoch: b.GloasForkEpoch, isFork: true, ForkVersion: to4(b.GloasForkVersion), VersionEnum: version.Gloas},
+		NetworkScheduleEntry{Epoch: b.HezeForkEpoch, isFork: true, ForkVersion: to4(b.HezeForkVersion), VersionEnum: version.Heze},
+	)
+	return newNetworkSchedule(entries)
 }
 
 func initBPOSchedule(b *BeaconChainConfig) *NetworkSchedule {
@@ -720,6 +728,9 @@ func configForkSchedule(b *BeaconChainConfig) map[[fieldparams.VersionLength]byt
 	fvs[bytesutil.ToBytes4(b.DenebForkVersion)] = b.DenebForkEpoch
 	fvs[bytesutil.ToBytes4(b.ElectraForkVersion)] = b.ElectraForkEpoch
 	fvs[bytesutil.ToBytes4(b.FuluForkVersion)] = b.FuluForkEpoch
+	if b.HasPoppingFork() {
+		fvs[to4(b.PoppingForkVersion)] = b.PoppingForkEpoch
+	}
 	fvs[bytesutil.ToBytes4(b.GloasForkVersion)] = b.GloasForkEpoch
 	fvs[bytesutil.ToBytes4(b.HezeForkVersion)] = b.HezeForkEpoch
 	return fvs
@@ -731,13 +742,16 @@ func configForkNames(b *BeaconChainConfig) map[[fieldparams.VersionLength]byte]s
 	for k, v := range cfv {
 		fvn[k] = version.String(v)
 	}
+	if b.HasPoppingFork() {
+		fvn[to4(b.PoppingForkVersion)] = "popping"
+	}
 	return fvn
 }
 
 // ConfigForkVersions returns a mapping between a fork version param and the version identifier
 // from the runtime/version package.
 func ConfigForkVersions(b *BeaconChainConfig) map[[fieldparams.VersionLength]byte]int {
-	return map[[fieldparams.VersionLength]byte]int{
+	schemas := map[[fieldparams.VersionLength]byte]int{
 		bytesutil.ToBytes4(b.GenesisForkVersion):   version.Phase0,
 		bytesutil.ToBytes4(b.AltairForkVersion):    version.Altair,
 		bytesutil.ToBytes4(b.BellatrixForkVersion): version.Bellatrix,
@@ -748,6 +762,10 @@ func ConfigForkVersions(b *BeaconChainConfig) map[[fieldparams.VersionLength]byt
 		bytesutil.ToBytes4(b.GloasForkVersion):     version.Gloas,
 		bytesutil.ToBytes4(b.HezeForkVersion):      version.Heze,
 	}
+	if b.HasPoppingFork() {
+		schemas[to4(b.PoppingForkVersion)] = version.Fulu
+	}
+	return schemas
 }
 
 // Eth1DataVotesLength returns the maximum length of the votes on the Eth1 data,

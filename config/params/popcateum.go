@@ -3,12 +3,27 @@ package params
 import (
 	_ "embed"
 
+	fieldparams "github.com/OffchainLabs/prysm/v7/config/fieldparams"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
 	"github.com/ethereum/go-ethereum/common"
 )
 
 // PopcateumGenesisTime is the genesis timestamp of the live beacon chain.
 const PopcateumGenesisTime int64 = 1795942338
 const PopcateumName = "popcateum-mainnet"
+
+// Popping meters finalized pending deposits independently of exit and consolidation churn.
+const (
+	PoppingMinDepositChurnLimit       primitives.Gwei = 2_048_000_000_000
+	PoppingMaxDepositChurnLimit       primitives.Gwei = 8_192_000_000_000
+	PoppingDepositChurnLimitQuotient                  = 512
+	PoppingMaxPendingDepositsPerEpoch                 = 100
+)
+
+// HasPoppingFork reports whether the network schedules the Popcateum Fulu-compatible fork.
+func (b *BeaconChainConfig) HasPoppingFork() bool {
+	return len(b.PoppingForkVersion) == fieldparams.VersionLength
+}
 
 var PopcateumValidatorsRoot = [32]byte(common.HexToHash("0x4ac30c0a8a8e768aa9c1d22ce6cc750dccc5dd7e36d6914c98a72e2b6a93c6d8"))
 

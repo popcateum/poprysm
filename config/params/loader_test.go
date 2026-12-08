@@ -22,6 +22,24 @@ import (
 	"gopkg.in/yaml.v2"
 )
 
+func TestPoppingConfig(t *testing.T) {
+	mainnet, err := params.PopcateumConfig()
+	require.NoError(t, err)
+	wire := params.ConfigToYaml(mainnet)
+	legacy := strings.Split(string(wire), "\n")
+	legacy = slices.DeleteFunc(legacy, func(s string) bool { return strings.HasPrefix(s, "POPPING_") })
+	for _, input := range [][]byte{wire, []byte(strings.Join(legacy, "\n"))} {
+		restored, err := params.UnmarshalConfig(input, nil)
+		require.NoError(t, err)
+		require.DeepEqual(t, mainnet.PoppingForkVersion, restored.PoppingForkVersion)
+		require.Equal(t, mainnet.PoppingForkEpoch, restored.PoppingForkEpoch)
+	}
+	ethereum := params.MainnetConfig()
+	if ethereum.HasPoppingFork() || bytes.Contains(params.ConfigToYaml(ethereum), []byte("POPPING_")) {
+		t.Fatal("Ethereum configuration unexpectedly includes Popping")
+	}
+}
+
 func TestUnmarshalConfigCRLF(t *testing.T) {
 	hook := logtest.NewGlobal()
 	cfg, err := params.UnmarshalConfig([]byte("GENESIS_FORK_VERSION: 0x909ca700\r\n"), params.MainnetConfig().Copy())

@@ -178,8 +178,18 @@ func prepareConfigSpec() (map[string]any, error) {
 		}
 
 		tag := strings.ToUpper(tField.Tag.Get("yaml"))
+		if strings.HasPrefix(tag, "POPPING_") && !config.HasPoppingFork() {
+			continue
+		}
 		val := v.Field(i)
 		data[tag] = convertValueForJSON(val, tag)
+	}
+
+	if config.HasPoppingFork() {
+		data["MIN_DEPOSIT_CHURN_LIMIT_POPPING"] = strconv.FormatUint(uint64(params.PoppingMinDepositChurnLimit), 10)
+		data["MAX_DEPOSIT_CHURN_LIMIT_POPPING"] = strconv.FormatUint(uint64(params.PoppingMaxDepositChurnLimit), 10)
+		data["DEPOSIT_CHURN_LIMIT_QUOTIENT_POPPING"] = strconv.FormatUint(params.PoppingDepositChurnLimitQuotient, 10)
+		data["MAX_PENDING_DEPOSITS_PER_EPOCH_POPPING"] = strconv.FormatUint(params.PoppingMaxPendingDepositsPerEpoch, 10)
 	}
 
 	// Add Fulu preset values. These are compile-time constants from fieldparams,

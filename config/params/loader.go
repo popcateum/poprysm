@@ -110,6 +110,16 @@ func UnmarshalConfig(yamlFile []byte, conf *BeaconChainConfig) (*BeaconChainConf
 	if err := reconcileSlotDuration(conf, hasSecondsPerSlot, hasSlotDurationMs); err != nil {
 		return nil, err
 	}
+	// Older explicit mainnet YAML files inherit the same Popping schedule as the binary.
+	if conf.ConfigName == PopcateumName && len(conf.PoppingForkVersion) == 0 && conf.PoppingForkEpoch == 0 {
+		conf.PoppingForkVersion = []byte{0x90, 0x9c, 0xa7, 0x09}
+		conf.PoppingForkEpoch = 4500
+	}
+	if len(conf.PoppingForkVersion) != 0 || conf.PoppingForkEpoch != 0 {
+		if !conf.HasPoppingFork() || conf.PoppingForkEpoch <= conf.FuluForkEpoch || conf.PoppingForkEpoch >= conf.GloasForkEpoch {
+			return nil, errors.New("Popping requires a four-byte fork version and a fork epoch strictly between Fulu and Gloas")
+		}
+	}
 	// recompute SqrRootSlotsPerEpoch constant to handle non-standard values of SlotsPerEpoch
 	conf.SqrRootSlotsPerEpoch = primitives.Slot(math.IntegerSquareRoot(uint64(conf.SlotsPerEpoch)))
 	// Recompute the fork schedule
@@ -306,6 +316,9 @@ func ConfigToYaml(cfg *BeaconChainConfig) []byte {
 		fmt.Sprintf("CONFIRMATION_BYZANTINE_THRESHOLD: %d", cfg.ConfirmationByzantineThreshold),
 	}
 
+	if cfg.HasPoppingFork() {
+		lines = append(lines, fmt.Sprintf("POPPING_FORK_VERSION: %#x", cfg.PoppingForkVersion), fmt.Sprintf("POPPING_FORK_EPOCH: %d", cfg.PoppingForkEpoch))
+	}
 	if ms := cfg.SlotDurationMillis(); ms%1000 == 0 {
 		lines = append(lines, fmt.Sprintf("SECONDS_PER_SLOT: %d", ms/1000))
 	}

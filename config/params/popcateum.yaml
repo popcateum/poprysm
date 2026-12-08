@@ -1,4 +1,4 @@
-# Popcateum mainnet consensus rules for deposit-driven genesis through Fulu.
+# Popcateum mainnet consensus rules from deposit-driven genesis through Popping.
 CONFIG_NAME: popcateum-mainnet
 PRESET_BASE: mainnet
 MIN_GENESIS_ACTIVE_VALIDATOR_COUNT: 64
@@ -18,6 +18,8 @@ ELECTRA_FORK_VERSION: 0x909ca705
 ELECTRA_FORK_EPOCH: 1520
 FULU_FORK_VERSION: 0x909ca706
 FULU_FORK_EPOCH: 1530
+POPPING_FORK_VERSION: 0x909ca709
+POPPING_FORK_EPOCH: 4500
 GLOAS_FORK_VERSION: 0x909ca707
 GLOAS_FORK_EPOCH: 18446744073709551615
 HEZE_FORK_VERSION: 0x909ca708

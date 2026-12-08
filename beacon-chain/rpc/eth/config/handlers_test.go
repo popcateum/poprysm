@@ -43,6 +43,24 @@ func TestGetDepositContract(t *testing.T) {
 	assert.Equal(t, "0x4242424242424242424242424242424242424242", response.Data.Address)
 }
 
+func TestPoppingSpec(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	cfg, err := params.PopcateumConfig()
+	require.NoError(t, err)
+	require.NoError(t, params.SetActive(cfg))
+	spec, err := prepareConfigSpec()
+	require.NoError(t, err)
+	for key, want := range map[string]string{
+		"POPPING_FORK_VERSION": "0x909ca709", "POPPING_FORK_EPOCH": "4500",
+		"MIN_DEPOSIT_CHURN_LIMIT_POPPING": "2048000000000", "MAX_DEPOSIT_CHURN_LIMIT_POPPING": "8192000000000",
+		"DEPOSIT_CHURN_LIMIT_QUOTIENT_POPPING": "512", "MAX_PENDING_DEPOSITS_PER_EPOCH_POPPING": "100",
+	} {
+		if spec[key] != want {
+			t.Fatalf("%s: got %v, want %s", key, spec[key], want)
+		}
+	}
+}
+
 func TestGetSpec(t *testing.T) {
 	params.SetupTestConfigCleanup(t)
 	config := params.BeaconConfig().Copy()

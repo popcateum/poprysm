@@ -27,7 +27,7 @@ func TestPopcateumProductionGenesisAndSchedule(t *testing.T) {
 		cfg.TerminalTotalDifficulty != "7288759620794051" {
 		t.Fatal("unexpected Popcateum genesis or execution-network settings")
 	}
-	for epoch, want := range map[primitives.Epoch]int{1510: 6, 1520: 9, 1530: 9, 2000: 9} {
+	for epoch, want := range map[primitives.Epoch]int{1510: 6, 1520: 9, 1530: 9, 2000: 9, 4500: 9} {
 		if got := cfg.MaxBlobsPerBlockAtEpoch(epoch); got != want {
 			t.Fatalf("epoch %d allows %d blobs, want %d", epoch, got, want)
 		}
@@ -40,6 +40,17 @@ func TestPopcateumProductionGenesisAndSchedule(t *testing.T) {
 		v := [4]byte{0x90, 0x9c, 0xa7, byte(i)}
 		if got, ok := cfg.ForkVersionSchedule[v]; !ok || got != e {
 			t.Fatalf("fork %x epoch %d, want %d", v, got, e)
+		}
+	}
+	popping := [4]byte{0x90, 0x9c, 0xa7, 0x09}
+	if cfg.ForkVersionSchedule[popping] != 4500 || cfg.ForkVersionNames[popping] != "popping" || params.GetNetworkScheduleEntry(4499).ForkVersion != [4]byte(cfg.FuluForkVersion) || params.GetNetworkScheduleEntry(4500).ForkVersion != popping {
+		t.Fatal("incorrect Popping mainnet schedule")
+	}
+	for _, epoch := range []primitives.Epoch{4499, 4500} {
+		digest := params.ForkDigest(epoch)
+		fork, _, err := params.ForkDataFromDigest(digest)
+		if err != nil || fork != params.GetNetworkScheduleEntry(epoch).ForkVersion || params.ForkDigest(4499) == params.ForkDigest(4500) {
+			t.Fatalf("incorrect gossip digest at epoch %d: %x, %v", epoch, digest, err)
 		}
 	}
 	st, err := embeddedGenesisData[params.PopcateumName].embeddedState()

@@ -1,13 +1,16 @@
 package genesis_test
 
 import (
+	"bytes"
 	"context"
 	"testing"
 
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/transition"
 	"github.com/OffchainLabs/prysm/v7/config/params"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/encoding/ssz/detect"
 	"github.com/OffchainLabs/prysm/v7/genesis"
+	ethpb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
 	"github.com/OffchainLabs/prysm/v7/runtime/version"
 )
 
@@ -20,10 +23,12 @@ func TestPopcateumEmptySlotForkTransitions(t *testing.T) {
 	// Accelerate only the epochs on an isolated copy of the real genesis state.
 	// The separate production schedule test pins the deployed epoch numbers.
 	cfg.CapellaForkEpoch, cfg.DenebForkEpoch, cfg.ElectraForkEpoch, cfg.FuluForkEpoch = 3, 4, 5, 6
+	cfg.PoppingForkEpoch, cfg.GloasForkEpoch = 7, 8
 	cfg.InitializeForkSchedule()
 	if err := params.SetActive(cfg); err != nil {
 		t.Fatal(err)
 	}
+	genesis.StoreEmbeddedDuringTest(t, params.PopcateumName)
 	st, err := genesis.State()
 	if err != nil {
 		t.Fatal(err)
@@ -36,6 +41,51 @@ func TestPopcateumEmptySlotForkTransitions(t *testing.T) {
 		}
 		if st.Fork().CurrentVersion[3] != byte(i+1) {
 			t.Fatalf("wrong fork domain at slot %d: %x", slot, st.Fork().CurrentVersion)
+		}
+	}
+	key := st.PubkeyAtIndex(0)
+	queue := make([]*ethpb.PendingDeposit, 140)
+	for i := range queue {
+		queue[i] = &ethpb.PendingDeposit{PublicKey: key[:], WithdrawalCredentials: make([]byte, 32), Signature: make([]byte, 96), Amount: 32_000_000_000}
+	}
+	if err := st.SetPendingDeposits(queue); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		epoch             primitives.Epoch
+		schema, remaining int
+		previous, current []byte
+	}{
+		{7, version.Fulu, 136, cfg.FuluForkVersion, cfg.PoppingForkVersion},
+		{8, version.Gloas, 72, cfg.PoppingForkVersion, cfg.GloasForkVersion},
+		{9, version.Gloas, 8, cfg.PoppingForkVersion, cfg.GloasForkVersion},
+	} {
+		st, err = transition.ProcessSlots(t.Context(), st, primitives.Slot(tc.epoch)*cfg.SlotsPerEpoch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fork := st.Fork()
+		left, err := st.PendingDeposits()
+		if err != nil || len(left) != tc.remaining || st.Version() != tc.schema || !bytes.Equal(fork.CurrentVersion, tc.current) || !bytes.Equal(fork.PreviousVersion, tc.previous) {
+			t.Fatalf("epoch %d: schema %d, fork %x -> %x, queue %d: %v", tc.epoch, st.Version(), fork.PreviousVersion, fork.CurrentVersion, len(left), err)
+		}
+		if tc.epoch == cfg.PoppingForkEpoch {
+			wire, err := st.MarshalSSZ()
+			if err != nil {
+				t.Fatal(err)
+			}
+			original, err := st.HashTreeRoot(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err = detect.UnmarshalState(wire)
+			if err != nil {
+				t.Fatal(err)
+			}
+			restored, err := st.HashTreeRoot(t.Context())
+			if err != nil || original != restored {
+				t.Fatalf("Popping checkpoint SSZ changed state root: %x / %x: %v", original, restored, err)
+			}
 		}
 	}
 }
