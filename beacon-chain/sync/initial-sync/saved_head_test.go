@@ -105,7 +105,9 @@ func TestReplaySavedHeadChecksAncestry(t *testing.T) {
 func TestPeersConfirmHeadRequiresLocalValidation(t *testing.T) {
 	ctx := context.Background()
 	previousFlags := flags.Get()
-	flags.Init(&flags.GlobalFlags{MinimumSyncPeers: 1})
+	cfg := *previousFlags
+	cfg.MinimumSyncPeers = 1
+	flags.Init(&cfg)
 	t.Cleanup(func() { flags.Init(previousFlags) })
 	store := dbtest.SetupDB(t)
 	st, err := util.NewBeaconState()
@@ -136,7 +138,29 @@ func TestPeersConfirmHeadRequiresLocalValidation(t *testing.T) {
 	net.Peers().SetConnectionState(id, peers.Connected)
 	net.Peers().SetChainState(id, &ethpb.StatusV2{ForkDigest: digest[:], HeadSlot: 95, HeadRoot: root[:], FinalizedEpoch: cp.Epoch, FinalizedRoot: cp.Root})
 	require.Equal(t, true, svc.peersConfirmHead(ctx))
+	since := time.Now().Add(time.Second)
+	require.Equal(t, false, svc.peersConfirmHeadSince(ctx, since))
+	conflict := peer.ID("dissent")
+	net.Peers().SetConnectionState(conflict, peers.Connected)
+	net.Peers().SetChainState(conflict, &ethpb.StatusV2{ForkDigest: digest[:], HeadSlot: 95, HeadRoot: make([]byte, 32), FinalizedEpoch: cp.Epoch, FinalizedRoot: cp.Root})
+	since = time.Now()
+	net.Peers().SetChainState(id, &ethpb.StatusV2{ForkDigest: digest[:], HeadSlot: 95, HeadRoot: root[:], FinalizedEpoch: cp.Epoch, FinalizedRoot: cp.Root})
+	require.Equal(t, false, svc.peersConfirmHeadSince(ctx, since))
+	net.Peers().SetConnectionState(conflict, peers.Disconnected)
+	require.Equal(t, true, svc.peersConfirmHeadSince(ctx, since))
+	// Retrying an empty slot requires a new confirmation, even for a locally valid head.
+	q := newBlocksQueue(ctx, &blocksQueueConfig{chain: chain, p2p: net, clock: clock, mode: modeNonConstrained, highestExpectedSlot: 96})
+	defer q.cancel()
+	q.retryInterval = time.Millisecond
+	q.confirmHead = svc.peersConfirmHeadSince
+	require.Equal(t, false, q.waitForHead())
+	q.confirmHead = func(ctx context.Context, since time.Time) bool {
+		net.Peers().SetChainState(id, &ethpb.StatusV2{ForkDigest: digest[:], HeadSlot: 95, HeadRoot: root[:], FinalizedEpoch: cp.Epoch, FinalizedRoot: cp.Root})
+		return svc.peersConfirmHeadSince(ctx, since)
+	}
+	require.Equal(t, true, q.waitForHead())
 	chain.OptimisticRoots[root] = true
+	require.Equal(t, false, q.waitForHead())
 	require.Equal(t, false, svc.peersConfirmHead(ctx))
 	chain.OptimisticRoots[root], chain.ForkchoiceRoots[justified] = false, false
 	require.Equal(t, false, svc.peersConfirmHead(ctx))

@@ -113,6 +113,10 @@ func (s *Service) replaySavedHead(ctx context.Context) error {
 }
 
 func (s *Service) peersConfirmHead(ctx context.Context) bool {
+	return s.peersConfirmHeadSince(ctx, time.Time{})
+}
+
+func (s *Service) peersConfirmHeadSince(ctx context.Context, since time.Time) bool {
 	chain := s.cfg.Chain
 	slot := chain.HeadSlot()
 	if slot == 0 || slot > chain.CurrentSlot() || s.cfg.P2P == nil || s.cfg.DB == nil {
@@ -129,8 +133,11 @@ func (s *Service) peersConfirmHead(ctx context.Context) bool {
 	digest := params.ForkDigest(slots.ToEpoch(s.clock.CurrentSlot()))
 	status := &pb.StatusV2{ForkDigest: digest[:], HeadSlot: slot, HeadRoot: head, FinalizedEpoch: cp.Epoch, FinalizedRoot: cp.Root}
 	cfg := params.BeaconConfig()
-	epoch := time.Duration(cfg.SlotsPerEpoch) * time.Duration(cfg.SecondsPerSlot) * time.Second
-	if !s.cfg.P2P.Peers().ConfirmedHead(status, flags.Get().MinimumSyncPeers, time.Now().Add(-epoch)) {
+	epoch := time.Duration(cfg.SlotsPerEpoch) * cfg.SlotDuration()
+	peers, minimum := s.cfg.P2P.Peers(), flags.Get().MinimumSyncPeers
+	// Keep dissent from the entire epoch visible even when requiring newer confirmations.
+	if !peers.ConfirmedHead(status, minimum, time.Now().Add(-epoch)) ||
+		(!since.IsZero() && !peers.ConfirmedHead(status, minimum, since)) {
 		return false
 	}
 	// A stale head pointer must not hide later blocks already on disk. The

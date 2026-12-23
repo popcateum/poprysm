@@ -482,6 +482,9 @@ func (s *Service) waitForChainStart() {
 	}
 	log.WithField("startTime", startTime).Debug("Chain started in sync service")
 	s.markForChainStart()
+	if params.BeaconConfig().ConfigName == params.PopcateumName && s.cfg.initialSync != nil {
+		s.watchInitialSyncPeers()
+	}
 }
 
 // partialColumnCallbacks implements the callbacks the partial column broadcaster uses to verify and handle partial messages.

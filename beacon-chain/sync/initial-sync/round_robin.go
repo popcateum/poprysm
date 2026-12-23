@@ -86,6 +86,10 @@ func (s *Service) startBlocksQueue(ctx context.Context, highestSlot primitives.S
 		cv:                  s.newDataColumnsVerifier,
 	}
 	queue := newBlocksQueue(ctx, cfg)
+	if mode == modeNonConstrained && params.BeaconConfig().ConfigName == params.PopcateumName {
+		queue.retryInterval = params.BeaconConfig().SlotDuration()
+		queue.confirmHead = s.peersConfirmHeadSince
+	}
 	if err := queue.start(); err != nil {
 		return nil, err
 	}

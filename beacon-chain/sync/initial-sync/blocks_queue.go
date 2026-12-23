@@ -89,6 +89,8 @@ type blocksQueue struct {
 	fetchedData         chan *blocksQueueFetchedData // output channel for ready blocks
 	staleEpochs         map[primitives.Epoch]uint8   // counter to keep track of stale FSMs
 	quit                chan struct{}                // termination notifier
+	retryInterval       time.Duration
+	confirmHead         func(context.Context, time.Time) bool
 }
 
 // blocksQueueFetchedData is a data container that is returned from a queue on each step.
@@ -142,6 +144,7 @@ func newBlocksQueue(ctx context.Context, cfg *blocksQueueConfig) *blocksQueue {
 		fetchedData:         make(chan *blocksQueueFetchedData, 1),
 		quit:                make(chan struct{}),
 		staleEpochs:         make(map[primitives.Epoch]uint8),
+		retryInterval:       noRequiredPeersErrRefreshInterval,
 	}
 
 	// Configure state machines.
@@ -234,11 +237,8 @@ func (q *blocksQueue) loop() {
 						if q.mode == modeStopOnFinalizedEpoch {
 							q.cancel()
 						} else {
-							log.Debug("Waiting for finalized peers")
-							select {
-							case <-q.ctx.Done():
+							if q.waitForHead() {
 								return
-							case <-time.After(noRequiredPeersErrRefreshInterval):
 							}
 						}
 						continue
@@ -289,6 +289,21 @@ func (q *blocksQueue) loop() {
 			return
 		}
 	}
+}
+
+// A wall-clock slot can be empty. Require new peer evidence for this head
+// before completing the queue below its original clock target.
+func (q *blocksQueue) waitForHead() bool {
+	head, since := q.chain.HeadSlot(), time.Now()
+	select {
+	case <-q.ctx.Done():
+		return true
+	case <-time.After(q.retryInterval):
+	}
+	if q.confirmHead == nil || head != q.chain.HeadSlot() || q.blocksFetcher.bestNonFinalizedSlot() > head {
+		return false
+	}
+	return q.confirmHead(q.ctx, since)
 }
 
 func waitHighestExpectedSlot(q *blocksQueue) bool {

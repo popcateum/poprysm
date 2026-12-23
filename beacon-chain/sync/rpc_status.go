@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 
 	ssz "github.com/OffchainLabs/methodical-ssz/ssz"
 	libp2pcore "github.com/libp2p/go-libp2p/core"
@@ -28,6 +29,63 @@ import (
 )
 
 const maxFutureStatusHeadSlot = 1
+
+// During initial sync, gossip cannot advance the head across a missed slot.
+// Refresh status separately from the ordinary half-epoch peer maintenance.
+func (s *Service) watchInitialSyncPeers() {
+	slot := params.BeaconConfig().SlotDuration()
+	progress := syncProgress{head: s.cfg.chain.HeadSlot()}
+	async.RunEvery(s.ctx, slot, func() {
+		if !s.cfg.initialSync.Syncing() {
+			progress = syncProgress{}
+			return
+		}
+		if progress.shouldRefresh(s.cfg.chain.HeadSlot()) {
+			// Avoid duplicating a recent handshake or an inbound status exchange.
+			s.refreshSyncPeers(prysmTime.Now().Add(-slot/2), slot)
+		}
+	})
+}
+
+type syncProgress struct {
+	head      primitives.Slot
+	idleSlots uint64
+	ticks     uint64
+}
+
+func (p *syncProgress) shouldRefresh(head primitives.Slot) bool {
+	p.ticks++
+	if p.head != head {
+		p.head, p.idleSlots = head, 0
+	} else {
+		p.idleSlots++
+	}
+	return p.idleSlots >= 3 || p.ticks%2 == 0
+}
+
+func (s *Service) refreshSyncPeers(cutoff time.Time, timeout time.Duration) {
+	ctx, cancel := context.WithTimeout(s.ctx, timeout)
+	defer cancel()
+	peers := s.cfg.p2p.Peers()
+	remaining := params.BeaconConfig().MaxPeersToSync
+	var wg sync.WaitGroup
+	for _, id := range peers.Connected() {
+		if remaining <= 0 || ctx.Err() != nil || !s.cfg.initialSync.Syncing() {
+			break
+		}
+		updated, err := peers.ChainStateLastUpdated(id)
+		if err != nil || updated.After(cutoff) || peers.IsBad(id) != nil {
+			continue
+		}
+		remaining--
+		wg.Go(func() {
+			if err := s.sendRPCStatusRequest(ctx, id); err != nil {
+				log.WithError(err).WithField("peer", id).Debug("Initial sync status refresh failed")
+			}
+		})
+	}
+	wg.Wait()
+}
 
 // maintainPeerStatuses maintains peer statuses by polling peers for their latest status twice per epoch.
 func (s *Service) maintainPeerStatuses() {

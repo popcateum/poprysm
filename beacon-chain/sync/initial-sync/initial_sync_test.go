@@ -44,7 +44,8 @@ type testCache struct {
 var cache = &testCache{}
 
 type peerData struct {
-	blocks         []primitives.Slot // slots that peer has blocks
+	available      func(primitives.Slot) bool // Optional live view of a peer producing more blocks.
+	blocks         []primitives.Slot          // slots that peer has blocks
 	finalizedEpoch primitives.Epoch
 	headSlot       primitives.Slot
 	failureSlots   []primitives.Slot // slots at which the peer will return an error
@@ -197,6 +198,9 @@ func connectPeer(t *testing.T, host *p2pt.TestP2P, datum *peerData, peerStatus *
 
 		ret := make([]*ethpb.SignedBeaconBlock, 0)
 		for _, slot := range ss {
+			if datum.available != nil && !datum.available(slot) {
+				continue
+			}
 			if (slot - req.StartSlot).Mod(req.Step) != 0 {
 				continue
 			}

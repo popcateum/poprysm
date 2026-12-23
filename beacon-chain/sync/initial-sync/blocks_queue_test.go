@@ -3,6 +3,7 @@ package initialsync
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/startup"
 	beaconsync "github.com/OffchainLabs/prysm/v7/beacon-chain/sync"
 	"github.com/OffchainLabs/prysm/v7/cmd/beacon-chain/flags"
+	"github.com/OffchainLabs/prysm/v7/config/params"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/blocks"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/interfaces"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
@@ -1615,5 +1617,74 @@ func TestBlocksQueue_waitHighestExpectedSlot_ExtendsTargetWithinCurrentEpoch(t *
 	case <-queueCtx.Done():
 		t.Fatal("queue canceled even though peers were still ahead within the same epoch")
 	default:
+	}
+}
+
+// The node owns 349291 and 349292 but cannot propose while syncing.
+// Its two peers only have 349290 until the next producer at 349293.
+func TestPopcateumMissedSlotRecovery(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	cfg := params.BeaconConfig().Copy()
+	cfg.ConfigName = params.PopcateumName
+	cfg.SlotDurationMilliseconds, cfg.SecondsPerSlot = 6000, 6
+	params.OverrideBeaconConfig(cfg)
+	prev := flags.Get()
+	f := *prev
+	f.MinimumSyncPeers = 1
+	flags.Init(&f)
+	t.Cleanup(func() { flags.Init(prev) })
+	ctx, cancel := context.WithTimeout(t.Context(), 24*time.Second)
+	defer cancel()
+	all := []primitives.Slot{349287, 349288, 349289, 349290, 349293}
+	var produced atomic.Bool
+	available := func(slot primitives.Slot) bool { return slot <= 349290 || produced.Load() }
+	mc, host, db := initializeTestServices(t, all, []*peerData{
+		{blocks: all, headSlot: 349290, finalizedEpoch: 10913, available: available},
+		{blocks: all, headSlot: 349290, finalizedEpoch: 10913, available: available},
+	})
+	require.NoError(t, mc.State.SetSlot(349287))
+	root := cache.rootCache[349287]
+	mc.Root = root[:]
+	mc.FinalizedCheckPoint.Epoch = 10913
+	s := &Service{cfg: &Config{Chain: mc, P2P: host, DB: db}, clock: startup.NewClock(mc.Genesis, mc.ValidatorsRoot)}
+	q, err := s.startBlocksQueue(ctx, 349291, modeNonConstrained)
+	require.NoError(t, err)
+	defer func() { cancel(); require.NoError(t, q.stop()) }()
+	require.Equal(t, 6*time.Second, q.retryInterval)
+	require.Equal(t, true, q.confirmHead != nil)
+	var publish <-chan time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("queue did not recover after skipped proposer slots")
+		case <-publish:
+			publish = nil
+			produced.Store(true)
+			// Model the independently validated status RPC responses.
+			for _, id := range host.Peers().Connected() {
+				st, err := host.Peers().ChainState(id)
+				require.NoError(t, err)
+				tip := cache.rootCache[349293]
+				host.Peers().SetChainState(id, &eth.StatusV2{HeadSlot: 349293, HeadRoot: tip[:], ForkDigest: st.ForkDigest, FinalizedRoot: st.FinalizedRoot, FinalizedEpoch: st.FinalizedEpoch})
+			}
+		case batch, ok := <-q.fetchedData:
+			if !ok {
+				require.NoError(t, ctx.Err())
+				require.Equal(t, primitives.Slot(349293), mc.HeadSlot())
+				return
+			}
+			for _, v := range batch.bwb {
+				b := v.Block
+				if b.Block().Slot() <= mc.HeadSlot() {
+					continue
+				}
+				h, err := b.Block().HashTreeRoot()
+				require.NoError(t, err)
+				require.NoError(t, mc.ReceiveBlock(ctx, b, h, nil))
+			}
+			if mc.HeadSlot() == 349290 && publish == nil && !produced.Load() {
+				publish = time.After(2 * time.Second)
+			}
+		}
 	}
 }

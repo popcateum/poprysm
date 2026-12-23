@@ -1237,3 +1237,58 @@ func TestStatusRPC_PeerFinalizedBelowOrigin(t *testing.T) {
 	// A checkpoint we should have been able to resolve is still rejected.
 	require.ErrorIs(t, r.validateStatusMessage(r.ctx, msg(100)), p2ptypes.ErrInvalidFinalizedRoot)
 }
+
+func TestPopcateumSyncRefreshCadence(t *testing.T) {
+	p := syncProgress{head: 349290}
+	for i, head := range []primitives.Slot{349290, 349290, 349290, 349290, 349293, 349293, 349293, 349293} {
+		want := []bool{false, true, true, true, false, true, false, true}
+		require.Equal(t, want[i], p.shouldRefresh(head), "tick %d", i+1)
+	}
+}
+
+func TestPopcateumSyncRefreshStatusRPC(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	cfg := params.BeaconConfig().Copy()
+	cfg.FuluForkEpoch = 0
+	cfg.ForkVersionSchedule[bytesutil.ToBytes4(cfg.FuluForkVersion)] = 0
+	params.OverrideBeaconConfig(cfg)
+	ctx := t.Context()
+	local, remote := p2ptest.NewTestP2P(t), p2ptest.NewTestP2P(t)
+	local.Connect(remote)
+	status := local.Peers()
+	id := remote.PeerID()
+	status.Add(new(enr.Record), id, nil, network.DirOutbound)
+	status.SetConnectionState(id, peers.Connected)
+	status.SetChainState(id, &ethpb.StatusV2{HeadSlot: 349290})
+	g := time.Now().Add(-349294 * cfg.SlotDuration())
+	checker := &mockSync.Sync{IsSyncing: true}
+	slot := primitives.Slot(349290)
+	chain := &mock.ChainService{Genesis: g, MockHeadSlot: &slot, Root: make([]byte, 32), FinalizedCheckPoint: &ethpb.Checkpoint{Root: make([]byte, 32)}}
+	s := &Service{ctx: ctx, cfg: &config{chain: chain, clock: startup.NewClock(g, [32]byte{}), initialSync: checker, p2p: local}}
+	digest := s.currentForkDigest()
+	var requests atomic.Int32
+	remote.BHost.SetStreamHandler("/eth2/beacon_chain/req/status/2/ssz_snappy", func(stream network.Stream) {
+		defer func() { assert.NoError(t, stream.Close()) }()
+		requests.Add(1)
+		req := new(ethpb.StatusV2)
+		if err := remote.Encoding().DecodeWithMaxLength(stream, req); err != nil {
+			t.Error(err)
+			return
+		}
+		reply := &ethpb.StatusV2{ForkDigest: digest[:], HeadRoot: make([]byte, 32), HeadSlot: 349293, FinalizedRoot: make([]byte, 32)}
+		_, err := stream.Write([]byte{0})
+		assert.NoError(t, err)
+		_, err = remote.Encoding().EncodeWithMaxLength(stream, reply)
+		assert.NoError(t, err)
+	})
+	s.refreshSyncPeers(time.Now().Add(-time.Minute), time.Second)
+	require.Equal(t, int32(0), requests.Load())
+	s.refreshSyncPeers(time.Now(), time.Second)
+	require.Equal(t, int32(1), requests.Load())
+	got, err := status.ChainState(id)
+	require.NoError(t, err)
+	require.Equal(t, primitives.Slot(349293), got.HeadSlot)
+	checker.IsSyncing = false
+	s.refreshSyncPeers(time.Now(), time.Second)
+	require.Equal(t, int32(1), requests.Load())
+}
