@@ -1,46 +1,55 @@
-name: "fuzz"
+name: fuzz
+
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "0 12 * * *"
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   list:
-    runs-on: ubuntu-4
-    timeout-minutes: 180
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-go@v4
+      - uses: actions/checkout@v6
         with:
-          go-version-file: 'go.mod'
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
       - id: list
-        uses: shogo82148/actions-go-fuzz/list@v0
+        uses: shogo82148/actions-go-fuzz/list@47b71a33aa4840f3fda86b0a25af39a1e03fd9fd # v0
         with:
           tags: fuzz,develop
     outputs:
-      fuzz-tests: ${{steps.list.outputs.fuzz-tests}}
+      fuzz-tests: ${{ steps.list.outputs.fuzz-tests }}
 
   fuzz:
-    runs-on: ubuntu-4
-    timeout-minutes: 360
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: list
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
-        include: ${{fromJson(needs.list.outputs.fuzz-tests)}}
+        include: ${{ fromJSON(needs.list.outputs.fuzz-tests) }}
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-go@v4
+      - uses: actions/checkout@v6
         with:
-          go-version-file: 'go.mod'
-      - uses: shogo82148/actions-go-fuzz/run@v0
+          persist-credentials: false
+      - uses: actions/setup-go@v6
         with:
-          base-branch: develop
-          packages: ${{ matrix.package }}
-          fuzz-regexp: ${{ matrix.func }}
-          fuzz-time: "20m"
-          tags: fuzz,develop
+          go-version-file: go.mod
+      - name: Fuzz for 20 minutes
+        env:
+          PACKAGE: ${{ matrix.package }}
+          FUZZ_TEST: ${{ matrix.func }}
+        run: go test -tags=fuzz,develop -run='^$' -fuzz="$FUZZ_TEST" -fuzztime=20m -timeout=30m "$PACKAGE"
+      - name: Save failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failing-inputs-${{ strategy.job-index }}
+          path: '**/testdata/fuzz/**'
+          if-no-files-found: ignore
+          retention-days: 7

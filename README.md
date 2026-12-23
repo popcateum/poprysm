@@ -14,6 +14,20 @@ CGO_ENABLED=1 go build -trimpath -o ./build/bin/poprysm ./cmd/poprysm
 
 The upstream Docker cross-build accepts `make dist poprysm` on its supported build host.
 
+### Release builds
+
+Run **Poprysm release binaries** from `main` with an existing release tag. The workflow builds Linux (amd64 and arm64) and Windows (amd64) from that tag. It stores artifacts for seven days and does not publish a release.
+
+Build both macOS archives locally on a Mac with Xcode Command Line Tools. For example, to rebuild v7.3.5, run
+
+```sh
+git fetch origin tag v7.3.5
+./hack/build-poprysm-release.sh v7.3.5 arm64
+./hack/build-poprysm-release.sh v7.3.5 amd64
+```
+
+The script builds a temporary checkout and writes the archives to `dist/`. It runs tests and CLI checks on the native architecture. For a cross-build it verifies the Mach-O architecture. Test the resulting executable on the target architecture before publishing.
+
 ## Run on Popcateum mainnet
 
 Upgrade Gpop, Poprysm beacon, validator and any external signer or explicit fork schedule before epoch 11,000 (slot 352,000, December 23, 2026 at 19:32:18 UTC). Gpop must install the system contracts at the same epoch. Gloas and Amsterdam start at epoch 11,010 (slot 352,320, December 23 at 20:04:18 UTC). Retain the existing data directories, JWT, validator wallet and slashing-protection history. For an external-disk installation on macOS, run

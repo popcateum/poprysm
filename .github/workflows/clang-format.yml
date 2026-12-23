@@ -2,24 +2,36 @@ name: Protobuf Format
 
 on:
   push:
-    branches: [ '*' ]
+    branches: [main]
   pull_request:
-    branches: [ '*' ]
   merge_group:
     types: [checks_requested]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   clang-format-checking:
-    runs-on: ubuntu-4
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
-      # Is this step failing for you?
-      # Run: clang-format -i proto/**/*.proto
-      # See: https://clang.llvm.org/docs/ClangFormat.html
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - name: Install clang-format
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y clang-format
+        run: python -m pip install clang-format==18.1.8
       - name: Check protobuf formatting
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
-          clang-format --style=LLVM --dry-run --Werror proto/**/*.proto
+          # Keep full checks for the original files and cover edits at any depth.
+          clang-format --style=LLVM --dry-run --Werror proto/*/*.proto
+          git clang-format --diff --style LLVM --extensions proto "$BASE_SHA" HEAD -- proto

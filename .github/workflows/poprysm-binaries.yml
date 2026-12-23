@@ -13,13 +13,12 @@ permissions:
 
 jobs:
   build:
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
           - { runner: windows-2022, os: windows, arch: amd64 }
-          - { runner: macos-15, os: darwin, arch: arm64 }
-          - { runner: macos-15-intel, os: darwin, arch: amd64 }
           - { runner: ubuntu-22.04, os: linux, arch: amd64 }
           - { runner: ubuntu-22.04-arm, os: linux, arch: arm64 }
     name: ${{ matrix.os }}-${{ matrix.arch }}
@@ -28,49 +27,22 @@ jobs:
       run:
         shell: bash
     env:
-      CGO_ENABLED: '1'
-      CGO_CFLAGS: '-O2 -g -gdwarf-4 -D__BLST_PORTABLE__'
       RELEASE_TAG: ${{ inputs.version }}
       TARGET_OS: ${{ matrix.os }}
       TARGET_ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
           cache: false
-      - name: Build, test and package
+      - name: Build, test and package the release tag
         run: |
-          set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$(go env GOOS)/$(go env GOARCH)" = "$TARGET_OS/$TARGET_ARCH"
-          version_pkg=github.com/OffchainLabs/prysm/v7/runtime/version
-          ldflags="-linkmode=external -X $version_pkg.gitTag=$RELEASE_TAG -X $version_pkg.gitCommit=$GITHUB_SHA"
-          ldflags+=" -X $version_pkg.buildDate=$(git show -s --format=%cI HEAD) -X $version_pkg.buildDateUnix=$(git show -s --format=%ct HEAD)"
-          tags=""
-          exe=poprysm
-          case "$TARGET_OS" in
-            darwin) export MACOSX_DEPLOYMENT_TARGET=11.0 ;;
-            linux) ldflags+=" -extldflags=-static"; tags=netgo,osusergo ;;
-            windows) ldflags+=" -extldflags=-static"; exe=poprysm.exe ;;
-          esac
-          go test -mod=readonly -ldflags "$ldflags" -tags "${tags:+$tags,}develop" \
-            ./cmd/poprysm ./beacon-chain/node/registration ./beacon-chain/core/electra ./beacon-chain/core/altair ./beacon-chain/rpc/eth/config ./beacon-chain/rpc/eth/rewards ./beacon-chain/p2p/types ./config/params ./genesis ./crypto/bls/blst ./validator/keymanager/derived \
-            -run '^(TestCommand|TestBeaconDNSBootnodes|TestUnmarshalConfigCRLF|TestPopsicleConfig|TestPopsicleThresholds|TestPopsicleRewards|TestPopsicleAttestationRewards|TestPoppingSpec|TestPoppingConfig|TestPoppingPendingDeposits|TestPoppingWireTypes|TestPopcateumProductionGenesisAndSchedule|TestPopcateumEmptySlotForkTransitions|TestSignVerify|TestDerivationFromSeed)$'
-          mkdir -p package dist
-          go build -mod=readonly -trimpath -ldflags "-s -w $ldflags" -tags "$tags" -o "package/$exe" ./cmd/poprysm
-          test "$(./package/"$exe" --version)" = "Poprysm/$RELEASE_TAG/$GITHUB_SHA (Prysm v7.3.2)"
-          ./package/"$exe" beacon --help > /dev/null
-          ./package/"$exe" validator --help > /dev/null
-          cp README.md LICENSE.md TERMS_OF_SERVICE.md package/
-          asset="poprysm-$TARGET_OS-$TARGET_ARCH-${RELEASE_TAG#v}"
-          if [[ "$TARGET_OS" == windows ]]; then
-            (cd package && 7z a -tzip "../dist/$asset.zip" "$exe" README.md LICENSE.md TERMS_OF_SERVICE.md)
-          else
-            tar -czf "dist/$asset.tar.gz" -C package "$exe" README.md LICENSE.md TERMS_OF_SERVICE.md
-          fi
+          test "$(go env GOHOSTOS)/$(go env GOHOSTARCH)" = "$TARGET_OS/$TARGET_ARCH"
+          bash hack/build-poprysm-release.sh "$RELEASE_TAG" "$TARGET_ARCH"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: poprysm-${{ matrix.os }}-${{ matrix.arch }}

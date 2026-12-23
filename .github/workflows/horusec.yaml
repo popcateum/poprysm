@@ -1,22 +1,33 @@
 name: Horusec Security Scan
 
 on:
+  workflow_dispatch:
   schedule:
-    # Runs cron at 16.00 UTC on
     - cron: '0 0 * * SUN'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   Horusec_Scan:
     name: horusec-Scan
-    runs-on: ubuntu-4
-    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    if: github.ref == 'refs/heads/main'
     steps:
-    - name: Check out code
-      uses: actions/checkout@v2
-      with: # Required when commit authors is enabled
-        fetch-depth: 0
-        
-    - name: Running Security Scan
-      run: |
-        curl -fsSL https://raw.githubusercontent.com/ZupIT/horusec/main/deployments/scripts/install.sh | bash -s latest
-        horusec start -t="10000" -p="./" -e="true" -i="**/crypto/bls/herumi/**, **/**/*_test.go, **/third_party/afl/**, **/crypto/keystore/key.go"
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify Horusec and scan the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o horusec https://github.com/ZupIT/horusec/releases/download/v2.8.0/horusec_linux_amd64
+          echo '93c001a0b1efea27c74bfc3e9b57d4bc55ec2d7ffc9015674a19844d8677d9c8  horusec' | sha256sum --check
+          chmod +x horusec
+          ./horusec start -t=3000 -p="$GITHUB_WORKSPACE" -e=true \
+            -i="**/crypto/bls/herumi/**, **/**/*_test.go, **/third_party/afl/**, **/crypto/keystore/key.go"
