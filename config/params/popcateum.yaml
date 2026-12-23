@@ -1,4 +1,4 @@
-# Popcateum mainnet consensus rules from deposit-driven genesis through Popping.
+# Popcateum mainnet. Popsicle at epoch 11000, Gloas at 11010. Heze remains unscheduled.
 CONFIG_NAME: popcateum-mainnet
 PRESET_BASE: mainnet
 MIN_GENESIS_ACTIVE_VALIDATOR_COUNT: 64
@@ -18,11 +18,15 @@ ELECTRA_FORK_VERSION: 0x909ca705
 ELECTRA_FORK_EPOCH: 1520
 FULU_FORK_VERSION: 0x909ca706
 FULU_FORK_EPOCH: 1530
+# 0x909ca707 and 0x909ca708 were reserved for Gloas and Heze when Popping activated.
+# Leave both unused to preserve Popping's 0x909ca709 signing domain and number later forks in activation order.
 POPPING_FORK_VERSION: 0x909ca709
 POPPING_FORK_EPOCH: 4500
-GLOAS_FORK_VERSION: 0x909ca707
-GLOAS_FORK_EPOCH: 18446744073709551615
-HEZE_FORK_VERSION: 0x909ca708
+POPSICLE_FORK_VERSION: 0x909ca70a
+POPSICLE_FORK_EPOCH: 11000
+GLOAS_FORK_VERSION: 0x909ca70b
+GLOAS_FORK_EPOCH: 11010
+HEZE_FORK_VERSION: 0x909ca70c
 HEZE_FORK_EPOCH: 18446744073709551615
 BLOB_SCHEDULE: []
 

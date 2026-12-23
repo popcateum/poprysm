@@ -79,6 +79,38 @@ func TestRegisterSubscriptions_Idempotent(t *testing.T) {
 	require.NoError(t, s.ensureRegistrationsForEpoch(fulu))
 }
 
+func TestPopcateumForkSubscriptions(t *testing.T) {
+	cfg, err := params.PopcateumConfig()
+	require.NoError(t, err)
+	params.SetActiveTestCleanup(t, cfg)
+	genesis.StoreEmbeddedDuringTest(t, params.PopcateumName)
+
+	for _, epoch := range []primitives.Epoch{cfg.PopsicleForkEpoch, cfg.GloasForkEpoch} {
+		t.Run(fmt.Sprint(epoch), func(t *testing.T) {
+			s := testForkWatcherService(t, epoch-1)
+			defer s.cancel()
+			wg := attachSpawner(s)
+			require.NoError(t, s.ensureRegistrationsForEpoch(epoch-1))
+			wg.Wait()
+
+			oldDigest, newDigest := params.ForkDigest(epoch-1), params.ForkDigest(epoch)
+			suffix := s.cfg.p2p.Encoding().ProtocolSuffix()
+			oldBlock := fmt.Sprintf(p2p.BlockSubnetTopicFormat, oldDigest) + suffix
+			newBlock := fmt.Sprintf(p2p.BlockSubnetTopicFormat, newDigest) + suffix
+			envelope := fmt.Sprintf(p2p.ExecutionPayloadEnvelopeTopicFormat, newDigest) + suffix
+			require.Equal(t, true, s.subHandler.topicExists(oldBlock))
+			require.Equal(t, true, s.subHandler.topicExists(newBlock))
+			require.Equal(t, epoch == cfg.GloasForkEpoch, s.subHandler.topicExists(envelope))
+
+			require.NoError(t, s.ensureDeregistrationForEpoch(epoch))
+			require.Equal(t, true, s.subHandler.topicExists(oldBlock))
+			require.NoError(t, s.ensureDeregistrationForEpoch(epoch+1))
+			require.Equal(t, false, s.subHandler.digestExists(oldDigest))
+			require.Equal(t, true, s.subHandler.topicExists(newBlock))
+		})
+	}
+}
+
 func TestService_CheckForNextEpochFork(t *testing.T) {
 	closedChan := make(chan struct{})
 	close(closedChan)

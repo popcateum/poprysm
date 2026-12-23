@@ -436,6 +436,15 @@ func UpgradeState(ctx context.Context, state state.BeaconState) (state.BeaconSta
 		log.Info("Upgraded state to Popping")
 	}
 
+	if cfg.HasPopsicleFork() && time.CanUpgradeTo(slot, cfg.PopsicleForkEpoch) {
+		// The Fulu state layout stays valid. Only the fork and its signing domains change.
+		if err := state.SetFork(params.ForkFromConfig(cfg, cfg.PopsicleForkEpoch)); err != nil {
+			tracing.AnnotateError(span, err)
+			return nil, fmt.Errorf("upgrade state to Popsicle: %w", err)
+		}
+		log.Info("Upgraded state to Popsicle")
+	}
+
 	if time.CanUpgradeTo(slot, cfg.GloasForkEpoch) {
 		state, err = gloas.UpgradeToGloas(ctx, state)
 		if err != nil {

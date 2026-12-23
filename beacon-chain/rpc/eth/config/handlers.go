@@ -178,6 +178,9 @@ func prepareConfigSpec() (map[string]any, error) {
 		}
 
 		tag := strings.ToUpper(tField.Tag.Get("yaml"))
+		if strings.HasPrefix(tag, "POPSICLE_") && !config.HasPopsicleFork() {
+			continue
+		}
 		if strings.HasPrefix(tag, "POPPING_") && !config.HasPoppingFork() {
 			continue
 		}
@@ -185,6 +188,13 @@ func prepareConfigSpec() (map[string]any, error) {
 		data[tag] = convertValueForJSON(val, tag)
 	}
 
+	if config.HasPopsicleFork() {
+		data["POPSICLE_START_POP"] = strconv.FormatUint(params.PopsicleStartPOP, 10)
+		data["POPSICLE_STABLE_POP"] = strconv.FormatUint(params.PopsicleStablePOP, 10)
+		data["POPSICLE_STABLE_FACTOR"] = strconv.FormatUint(params.PopsicleStableFactor, 10)
+		data["POPSICLE_EXPONENT_NUMERATOR"] = "3"
+		data["POPSICLE_EXPONENT_DENOMINATOR"] = "2"
+	}
 	if config.HasPoppingFork() {
 		data["MIN_DEPOSIT_CHURN_LIMIT_POPPING"] = strconv.FormatUint(uint64(params.PoppingMinDepositChurnLimit), 10)
 		data["MAX_DEPOSIT_CHURN_LIMIT_POPPING"] = strconv.FormatUint(uint64(params.PoppingMaxDepositChurnLimit), 10)

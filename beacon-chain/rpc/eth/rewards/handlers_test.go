@@ -1371,3 +1371,55 @@ func TestSyncCommitteeRewards(t *testing.T) {
 		assert.Equal(t, blkRoot, nonOptMock.OptimisticCheckRootReceived)
 	})
 }
+
+func TestPopsicleAttestationRewards(t *testing.T) {
+	params.SetupTestConfigCleanup(t)
+	cfg, err := params.PopcateumConfig()
+	require.NoError(t, err)
+	require.NoError(t, params.SetActive(cfg))
+	st, err := util.NewBeaconStateFulu()
+	require.NoError(t, err)
+	// 50,000 compounding validators at 2,000 POP each give 100 million active POP.
+	const count = 50_000
+	vals := make([]*eth.Validator, count)
+	bals := make([]uint64, count)
+	creds := make([]byte, 32)
+	creds[0] = cfg.CompoundingWithdrawalPrefixByte
+	for i := range vals {
+		key := make([]byte, 48)
+		key[0], key[1] = byte(i), byte(i>>8)
+		bals[i] = 2000 * cfg.EffectiveBalanceIncrement
+		vals[i] = &eth.Validator{PublicKey: key, WithdrawalCredentials: creds, EffectiveBalance: bals[i], ExitEpoch: cfg.FarFutureEpoch, WithdrawableEpoch: cfg.FarFutureEpoch}
+	}
+	require.NoError(t, st.SetValidators(vals))
+	require.NoError(t, st.SetBalances(bals))
+	require.NoError(t, st.SetInactivityScores(make([]uint64, count)))
+	require.NoError(t, st.SetCurrentParticipationBits(bytes.Repeat([]byte{7}, count)))
+	require.NoError(t, st.SetPreviousParticipationBits(bytes.Repeat([]byte{7}, count)))
+	require.NoError(t, st.SetFinalizedCheckpoint(&eth.Checkpoint{Epoch: 10998, Root: make([]byte, 32)}))
+	for _, tc := range []struct {
+		requested primitives.Epoch
+		perInc    uint64
+	}{{10998, 20238}, {10999, 19685}, {11000, 19685}} {
+		slot := primitives.Slot(tc.requested+2)*cfg.SlotsPerEpoch - 1
+		require.NoError(t, st.SetSlot(slot))
+		clock := slot + 1
+		head := [32]byte{'h'}
+		chain := &mock.ChainService{Slot: &clock, Root: head[:], Ancestors: map[[32]byte][32]byte{head: {'a'}}}
+		srv := &Server{Stater: &testutil.MockStater{StatesBySlot: map[primitives.Slot]state.BeaconState{slot: st}}, TimeFetcher: chain, OptimisticModeFetcher: chain, FinalizationFetcher: chain, HeadFetcher: chain, ForkchoiceFetcher: chain}
+		req := httptest.NewRequest("POST", "/", strings.NewReader(`["0"]`))
+		req.SetPathValue("epoch", fmt.Sprint(tc.requested))
+		rec := httptest.NewRecorder()
+		srv.AttestationRewards(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("epoch %d: %s", tc.requested, rec.Body.String())
+		}
+		var resp structs.AttestationRewardsResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Equal(t, 1, len(resp.Data.TotalRewards))
+		require.Equal(t, 1, len(resp.Data.IdealRewards))
+		want := strconv.FormatUint(2000*tc.perInc*26/64, 10)
+		require.Equal(t, want, resp.Data.TotalRewards[0].Target)
+		require.Equal(t, want, resp.Data.IdealRewards[0].Target)
+	}
+}

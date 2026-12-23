@@ -66,6 +66,7 @@ func UnmarshalConfig(yamlFile []byte, conf *BeaconChainConfig) (*BeaconChainConf
 	// SECONDS_PER_SLOT and SLOT_DURATION_MS express the same value. Track which ones the file
 	// sets so the one left at its preset default can be derived from the other.
 	hasSecondsPerSlot, hasSlotDurationMs := false, false
+	var hasPopsicleVersion, hasPopsicleEpoch bool
 	// Convert 0x hex inputs to fixed bytes arrays
 	lines := strings.Split(strings.ReplaceAll(string(yamlFile), "\r\n", "\n"), "\n")
 	if conf == nil {
@@ -80,6 +81,25 @@ func UnmarshalConfig(yamlFile []byte, conf *BeaconChainConfig) (*BeaconChainConf
 		// No need to convert the deposit contract address to byte array (as config expects a string).
 		if strings.HasPrefix(line, "DEPOSIT_CONTRACT_ADDRESS") {
 			continue
+		}
+		if strings.HasPrefix(line, "POPSICLE_FORK_VERSION:") {
+			if hasPopsicleVersion {
+				return nil, errors.New("duplicate Popsicle version setting")
+			}
+			hasPopsicleVersion = true
+			raw := strings.TrimSpace(strings.TrimPrefix(strings.SplitN(line, "#", 2)[0], "POPSICLE_FORK_VERSION:"))
+			if strings.HasPrefix(raw, "0x") {
+				if _, err := hex.DecodeString(raw[2:]); err != nil || len(raw) != 10 {
+					return nil, errors.New("Popsicle requires a four-byte fork version")
+				}
+				line = "POPSICLE_FORK_VERSION: " + raw
+			}
+		}
+		if strings.HasPrefix(line, "POPSICLE_FORK_EPOCH:") {
+			if hasPopsicleEpoch {
+				return nil, errors.New("duplicate Popsicle epoch setting")
+			}
+			hasPopsicleEpoch = true
 		}
 		if strings.HasPrefix(line, "CONFIG_NAME") {
 			hasConfigName = true
@@ -98,7 +118,7 @@ func UnmarshalConfig(yamlFile []byte, conf *BeaconChainConfig) (*BeaconChainConf
 	yamlFile = []byte(strings.Join(lines, "\n"))
 	if err := yaml.UnmarshalStrict(yamlFile, conf); err != nil {
 		var typeError *yaml.TypeError
-		if !errors.As(err, &typeError) {
+		if hasPopsicleEpoch || hasPopsicleVersion || !errors.As(err, &typeError) {
 			return nil, errors.Wrap(err, "Failed to parse chain config yaml file.")
 		} else {
 			log.WithError(err).Error("There were some issues parsing the config from a yaml file")
@@ -110,14 +130,38 @@ func UnmarshalConfig(yamlFile []byte, conf *BeaconChainConfig) (*BeaconChainConf
 	if err := reconcileSlotDuration(conf, hasSecondsPerSlot, hasSlotDurationMs); err != nil {
 		return nil, err
 	}
-	// Older explicit mainnet YAML files inherit the same Popping schedule as the binary.
-	if conf.ConfigName == PopcateumName && len(conf.PoppingForkVersion) == 0 && conf.PoppingForkEpoch == 0 {
-		conf.PoppingForkVersion = []byte{0x90, 0x9c, 0xa7, 0x09}
-		conf.PoppingForkEpoch = 4500
+	if conf.ConfigName == PopcateumName {
+		// Compute the same fork digests for embedded and external mainnet YAML.
+		conf.GenesisValidatorsRoot = PopcateumValidatorsRoot
+		if len(conf.PoppingForkVersion) == 0 && conf.PoppingForkEpoch == 0 {
+			conf.PoppingForkVersion = []byte{0x90, 0x9c, 0xa7, 0x09}
+			conf.PoppingForkEpoch = 4500
+		}
 	}
 	if len(conf.PoppingForkVersion) != 0 || conf.PoppingForkEpoch != 0 {
 		if !conf.HasPoppingFork() || conf.PoppingForkEpoch <= conf.FuluForkEpoch || conf.PoppingForkEpoch >= conf.GloasForkEpoch {
 			return nil, errors.New("Popping requires a four-byte fork version and a fork epoch strictly between Fulu and Gloas")
+		}
+	}
+	if hasPopsicleEpoch != hasPopsicleVersion {
+		return nil, errors.New("Popsicle version and epoch must be configured together")
+	}
+	if hasPopsicleVersion || len(conf.PopsicleForkVersion) != 0 || conf.PopsicleForkEpoch != 0 {
+		if !conf.HasPopsicleFork() || !conf.HasPoppingFork() || conf.PopsicleForkEpoch <= conf.PoppingForkEpoch ||
+			(conf.PopsicleForkEpoch != conf.FarFutureEpoch && conf.PopsicleForkEpoch >= conf.GloasForkEpoch) {
+			return nil, errors.New("Popsicle requires a four-byte version and an epoch between Popping and Gloas or FAR_FUTURE_EPOCH")
+		}
+		for _, v := range [][]byte{
+			conf.GenesisForkVersion, conf.AltairForkVersion, conf.BellatrixForkVersion,
+			conf.CapellaForkVersion, conf.DenebForkVersion, conf.ElectraForkVersion,
+			conf.FuluForkVersion, conf.PoppingForkVersion, conf.GloasForkVersion, conf.HezeForkVersion,
+		} {
+			if to4(v) == to4(conf.PopsicleForkVersion) {
+				return nil, errors.New("duplicate Popsicle fork version")
+			}
+		}
+		if conf.BaseRewardFactor != PopsicleInitialFactor || conf.EffectiveBalanceIncrement != 1_000_000_000 {
+			return nil, errors.New("Popsicle requires a base reward factor of 6400 and an increment of 1 POP")
 		}
 	}
 	// recompute SqrRootSlotsPerEpoch constant to handle non-standard values of SlotsPerEpoch
@@ -317,7 +361,11 @@ func ConfigToYaml(cfg *BeaconChainConfig) []byte {
 	}
 
 	if cfg.HasPoppingFork() {
+		lines = append(lines, fmt.Sprintf("BASE_REWARD_FACTOR: %d", cfg.BaseRewardFactor))
 		lines = append(lines, fmt.Sprintf("POPPING_FORK_VERSION: %#x", cfg.PoppingForkVersion), fmt.Sprintf("POPPING_FORK_EPOCH: %d", cfg.PoppingForkEpoch))
+	}
+	if cfg.HasPopsicleFork() {
+		lines = append(lines, fmt.Sprintf("POPSICLE_FORK_VERSION: %#x", cfg.PopsicleForkVersion), fmt.Sprintf("POPSICLE_FORK_EPOCH: %d", cfg.PopsicleForkEpoch))
 	}
 	if ms := cfg.SlotDurationMillis(); ms%1000 == 0 {
 		lines = append(lines, fmt.Sprintf("SECONDS_PER_SLOT: %d", ms/1000))
@@ -331,6 +379,9 @@ func ConfigToYaml(cfg *BeaconChainConfig) []byte {
 				"    MAX_BLOBS_PER_BLOCK: "+strconv.FormatUint(entry.MaxBlobsPerBlock, 10),
 			)
 		}
+	} else if cfg.ConfigName == PopcateumName {
+		// An omitted list would restore the Ethereum preset's blob forks on reload.
+		lines = append(lines, "BLOB_SCHEDULE: []")
 	}
 
 	if len(cfg.GasLimitSchedule) > 0 {

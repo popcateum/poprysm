@@ -23,7 +23,7 @@ func TestPopcateumEmptySlotForkTransitions(t *testing.T) {
 	// Accelerate only the epochs on an isolated copy of the real genesis state.
 	// The separate production schedule test pins the deployed epoch numbers.
 	cfg.CapellaForkEpoch, cfg.DenebForkEpoch, cfg.ElectraForkEpoch, cfg.FuluForkEpoch = 3, 4, 5, 6
-	cfg.PoppingForkEpoch, cfg.GloasForkEpoch = 7, 8
+	cfg.PoppingForkEpoch, cfg.PopsicleForkEpoch, cfg.GloasForkEpoch = 7, 8, 9
 	cfg.InitializeForkSchedule()
 	if err := params.SetActive(cfg); err != nil {
 		t.Fatal(err)
@@ -57,8 +57,9 @@ func TestPopcateumEmptySlotForkTransitions(t *testing.T) {
 		previous, current []byte
 	}{
 		{7, version.Fulu, 136, cfg.FuluForkVersion, cfg.PoppingForkVersion},
-		{8, version.Gloas, 72, cfg.PoppingForkVersion, cfg.GloasForkVersion},
-		{9, version.Gloas, 8, cfg.PoppingForkVersion, cfg.GloasForkVersion},
+		{8, version.Fulu, 72, cfg.PoppingForkVersion, cfg.PopsicleForkVersion},
+		{9, version.Gloas, 8, cfg.PopsicleForkVersion, cfg.GloasForkVersion},
+		{10, version.Gloas, 0, cfg.PopsicleForkVersion, cfg.GloasForkVersion},
 	} {
 		st, err = transition.ProcessSlots(t.Context(), st, primitives.Slot(tc.epoch)*cfg.SlotsPerEpoch)
 		if err != nil {
@@ -69,7 +70,12 @@ func TestPopcateumEmptySlotForkTransitions(t *testing.T) {
 		if err != nil || len(left) != tc.remaining || st.Version() != tc.schema || !bytes.Equal(fork.CurrentVersion, tc.current) || !bytes.Equal(fork.PreviousVersion, tc.previous) {
 			t.Fatalf("epoch %d: schema %d, fork %x -> %x, queue %d: %v", tc.epoch, st.Version(), fork.PreviousVersion, fork.CurrentVersion, len(left), err)
 		}
-		if tc.epoch == cfg.PoppingForkEpoch {
+		if tc.epoch <= cfg.GloasForkEpoch {
+			digest := params.ForkDigest(tc.epoch)
+			v, e, err := params.ForkDataFromDigest(digest)
+			if err != nil || e != tc.epoch || v != [4]byte(tc.current) || digest == params.ForkDigest(tc.epoch-1) {
+				t.Fatalf("epoch %d fork digest %x: version %x epoch %d: %v", tc.epoch, digest, v, e, err)
+			}
 			wire, err := st.MarshalSSZ()
 			if err != nil {
 				t.Fatal(err)
@@ -84,7 +90,7 @@ func TestPopcateumEmptySlotForkTransitions(t *testing.T) {
 			}
 			restored, err := st.HashTreeRoot(t.Context())
 			if err != nil || original != restored {
-				t.Fatalf("Popping checkpoint SSZ changed state root: %x / %x: %v", original, restored, err)
+				t.Fatalf("epoch %d checkpoint SSZ changed state root: %x / %x: %v", tc.epoch, original, restored, err)
 			}
 		}
 	}

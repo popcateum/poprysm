@@ -215,6 +215,8 @@ type BeaconChainConfig struct {
 	FuluForkEpoch        primitives.Epoch `yaml:"FULU_FORK_EPOCH" spec:"true"`        // FuluForkEpoch is used to represent the assigned fork epoch for fulu.
 	PoppingForkVersion   []byte           `yaml:"POPPING_FORK_VERSION" spec:"true"`
 	PoppingForkEpoch     primitives.Epoch `yaml:"POPPING_FORK_EPOCH" spec:"true"`
+	PopsicleForkVersion  []byte           `yaml:"POPSICLE_FORK_VERSION" spec:"true"`
+	PopsicleForkEpoch    primitives.Epoch `yaml:"POPSICLE_FORK_EPOCH" spec:"true"`
 	GloasForkVersion     []byte           `yaml:"GLOAS_FORK_VERSION" spec:"true"` // GloasForkVersion is used to represent the fork version for gloas.
 	GloasForkEpoch       primitives.Epoch `yaml:"GLOAS_FORK_EPOCH" spec:"true"`   // GloasForkEpoch is used to represent the assigned fork epoch for gloas.
 	HezeForkVersion      []byte           `yaml:"HEZE_FORK_VERSION" spec:"true"`  // HezeForkVersion is used to represent the fork version for heze.
@@ -700,6 +702,9 @@ func initForkSchedule(b *BeaconChainConfig) *NetworkSchedule {
 	if b.HasPoppingFork() {
 		entries = append(entries, NetworkScheduleEntry{Epoch: b.PoppingForkEpoch, isFork: true, ForkVersion: to4(b.PoppingForkVersion), VersionEnum: version.Fulu})
 	}
+	if b.HasPopsicleFork() {
+		entries = append(entries, NetworkScheduleEntry{Epoch: b.PopsicleForkEpoch, isFork: true, ForkVersion: to4(b.PopsicleForkVersion), VersionEnum: version.Fulu})
+	}
 	entries = append(entries,
 		NetworkScheduleEntry{Epoch: b.GloasForkEpoch, isFork: true, ForkVersion: to4(b.GloasForkVersion), VersionEnum: version.Gloas},
 		NetworkScheduleEntry{Epoch: b.HezeForkEpoch, isFork: true, ForkVersion: to4(b.HezeForkVersion), VersionEnum: version.Heze},
@@ -731,6 +736,9 @@ func configForkSchedule(b *BeaconChainConfig) map[[fieldparams.VersionLength]byt
 	if b.HasPoppingFork() {
 		fvs[to4(b.PoppingForkVersion)] = b.PoppingForkEpoch
 	}
+	if b.HasPopsicleFork() {
+		fvs[to4(b.PopsicleForkVersion)] = b.PopsicleForkEpoch
+	}
 	fvs[bytesutil.ToBytes4(b.GloasForkVersion)] = b.GloasForkEpoch
 	fvs[bytesutil.ToBytes4(b.HezeForkVersion)] = b.HezeForkEpoch
 	return fvs
@@ -744,6 +752,9 @@ func configForkNames(b *BeaconChainConfig) map[[fieldparams.VersionLength]byte]s
 	}
 	if b.HasPoppingFork() {
 		fvn[to4(b.PoppingForkVersion)] = "popping"
+	}
+	if b.HasPopsicleFork() {
+		fvn[to4(b.PopsicleForkVersion)] = "popsicle"
 	}
 	return fvn
 }
@@ -764,6 +775,9 @@ func ConfigForkVersions(b *BeaconChainConfig) map[[fieldparams.VersionLength]byt
 	}
 	if b.HasPoppingFork() {
 		schemas[to4(b.PoppingForkVersion)] = version.Fulu
+	}
+	if b.HasPopsicleFork() {
+		schemas[to4(b.PopsicleForkVersion)] = version.Fulu
 	}
 	return schemas
 }

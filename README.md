@@ -1,6 +1,6 @@
 # Poprysm
 
-Poprysm runs the Popcateum consensus layer, branded **Popcorn**. Its two commands are `poprysm beacon` and `poprysm validator`. This version is based on Prysm v7.3.2 and includes the mainnet Popping upgrade.
+Poprysm runs the Popcateum consensus layer, branded **Popcorn**. Its two commands are `poprysm beacon` and `poprysm validator`. This version is based on Prysm v7.3.2 and includes the Popcateum mainnet schedule through Popsicle and Glamsterdam.
 
 ## Build
 
@@ -16,7 +16,7 @@ The upstream Docker cross-build accepts `make dist poprysm` on its supported bui
 
 ## Run on Popcateum mainnet
 
-Upgrade the beacon and validator binaries before epoch 4,500 (slot 144,000, December 9, 2026 at 08:52:18 UTC). Use gpop v1.17.12 for the matching beacon light-client schedule. Retain the existing data directories, JWT, validator wallet and slashing-protection history. For an external-disk installation on macOS, run
+Upgrade Gpop, Poprysm beacon, validator and any external signer or explicit fork schedule before epoch 11,000 (slot 352,000, December 23, 2026 at 19:32:18 UTC). Gpop must install the system contracts at the same epoch. Gloas and Amsterdam start at epoch 11,010 (slot 352,320, December 23 at 20:04:18 UTC). Retain the existing data directories, JWT, validator wallet and slashing-protection history. For an external-disk installation on macOS, run
 
 ```sh
 ./build/bin/poprysm beacon --datadir "/Volumes/disk_1/chain/Popcateum/beacon" \
@@ -44,7 +44,10 @@ Starting with epoch 4,500, each epoch adds a deposit budget of `floor(total acti
 | Genesis / Altair / Bellatrix | `0x909ca700` / `0x909ca701` at epoch 1 / `0x909ca702` at epoch 2 |
 | Capella / Deneb / Electra / Fulu | Epochs 1500 / 1510 / 1520 / 1530, fork versions `0x909ca703` through `0x909ca706` |
 | Popping | Epoch 4500, fork version `0x909ca709`, Fulu beacon API and SSZ schema |
-| Reward factor | 6,400 |
+| Popsicle | Epoch 11000, fork version `0x909ca70a`, Fulu beacon API and SSZ schema |
+| Glamsterdam | Gloas at epoch 11010, fork version `0x909ca70b`, Amsterdam at Unix time 1798056258 |
+| Heze | Reserved version `0x909ca70c`, no activation epoch |
+| Reward factor | 6,400 before Popsicle. [Stake-dependent after activation](tools/popsicle/README.md) |
 | Execution chain and network ID | 1213 |
 | Deposit contract / first block scanned | `0x909ca70000000000000000000000000000000001` / 8,905,000 |
 | Terminal total difficulty | 7,288,759,620,794,051 |
@@ -63,7 +66,7 @@ Check the running node before signing:
 
 ```sh
 curl -fsS http://127.0.0.1:33500/eth/v1/config/spec | \
-  jq '.data | {CONFIG_NAME, SECONDS_PER_SLOT, SLOTS_PER_EPOCH, GENESIS_FORK_VERSION, BASE_REWARD_FACTOR}'
+  jq '.data | {CONFIG_NAME, SECONDS_PER_SLOT, SLOTS_PER_EPOCH, GENESIS_FORK_VERSION, POPSICLE_FORK_VERSION, POPSICLE_FORK_EPOCH, GLOAS_FORK_VERSION, GLOAS_FORK_EPOCH, BASE_REWARD_FACTOR}'
 ```
 
 ## License

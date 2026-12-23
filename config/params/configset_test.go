@@ -20,6 +20,22 @@ func TestConfigset_Add(t *testing.T) {
 	require.ErrorIs(t, r.add(cfg), errCollisionFork)
 }
 
+func TestConfigsetUndoRestoresPopcateumDigests(t *testing.T) {
+	r := newConfigset()
+	cfg, err := PopcateumConfig()
+	require.NoError(t, err)
+	require.NoError(t, r.setActive(cfg))
+	popsicle := ForkDigestUsingConfig(cfg.PopsicleForkEpoch, cfg)
+	gloas := ForkDigestUsingConfig(cfg.GloasForkEpoch, cfg)
+
+	undo, err := r.setActiveWithUndo(MainnetConfig())
+	require.NoError(t, err)
+	require.NoError(t, undo())
+	require.NotNil(t, r.getActive().networkSchedule)
+	require.Equal(t, popsicle, ForkDigestUsingConfig(cfg.PopsicleForkEpoch, r.getActive()))
+	require.Equal(t, gloas, ForkDigestUsingConfig(cfg.GloasForkEpoch, r.getActive()))
+}
+
 func TestConfigsetReplaceMainnet(t *testing.T) {
 	r := newConfigset()
 	mainnet := MainnetConfig()

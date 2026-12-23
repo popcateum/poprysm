@@ -156,6 +156,8 @@ func (r *configset) setActiveWithUndo(c *BeaconChainConfig) (func() error, error
 		return nil, err
 	}
 	return func() error {
+		// Copy omits the private schedule when undo restores a different network.
+		active.InitializeForkSchedule()
 		r.active = active
 		return undo()
 	}, nil

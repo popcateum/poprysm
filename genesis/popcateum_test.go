@@ -42,14 +42,33 @@ func TestPopcateumProductionGenesisAndSchedule(t *testing.T) {
 			t.Fatalf("fork %x epoch %d, want %d", v, got, e)
 		}
 	}
+	for _, id := range []byte{0x07, 0x08} {
+		v := [4]byte{0x90, 0x9c, 0xa7, id}
+		if _, ok := cfg.ForkVersionSchedule[v]; ok {
+			t.Fatalf("retired Popcateum fork version %x must stay unused", v)
+		}
+	}
 	popping := [4]byte{0x90, 0x9c, 0xa7, 0x09}
 	if cfg.ForkVersionSchedule[popping] != 4500 || cfg.ForkVersionNames[popping] != "popping" || params.GetNetworkScheduleEntry(4499).ForkVersion != [4]byte(cfg.FuluForkVersion) || params.GetNetworkScheduleEntry(4500).ForkVersion != popping {
 		t.Fatal("incorrect Popping mainnet schedule")
 	}
-	for _, epoch := range []primitives.Epoch{4499, 4500} {
+	for _, tt := range []struct {
+		epoch   primitives.Epoch
+		version byte
+		name    string
+	}{
+		{10999, 0x09, "popping"}, {11000, 0x0a, "popsicle"}, {11009, 0x0a, "popsicle"},
+		{11010, 0x0b, "gloas"}, {11011, 0x0b, "gloas"},
+	} {
+		want := [4]byte{0x90, 0x9c, 0xa7, tt.version}
+		if params.GetNetworkScheduleEntry(tt.epoch).ForkVersion != want || cfg.ForkVersionNames[want] != tt.name {
+			t.Fatalf("unexpected production fork at epoch %d, want %s (%x)", tt.epoch, tt.name, want)
+		}
+	}
+	for _, epoch := range []primitives.Epoch{4499, 4500, 10999, 11000, 11009, 11010, 11011} {
 		digest := params.ForkDigest(epoch)
 		fork, _, err := params.ForkDataFromDigest(digest)
-		if err != nil || fork != params.GetNetworkScheduleEntry(epoch).ForkVersion || params.ForkDigest(4499) == params.ForkDigest(4500) {
+		if err != nil || fork != params.GetNetworkScheduleEntry(epoch).ForkVersion || (epoch == 4500 || epoch == 11000 || epoch == 11010) && params.ForkDigest(epoch-1) == digest {
 			t.Fatalf("incorrect gossip digest at epoch %d: %x, %v", epoch, digest, err)
 		}
 	}

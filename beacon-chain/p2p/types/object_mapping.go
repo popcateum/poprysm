@@ -291,15 +291,19 @@ func InitializeDataMaps() {
 			return &ethpb.DataColumnSidecarGloas{}, nil
 		},
 	}
-	if cfg := params.BeaconConfig(); cfg.HasPoppingFork() {
-		popping, fulu := bytesutil.ToBytes4(cfg.PoppingForkVersion), bytesutil.ToBytes4(cfg.FuluForkVersion)
-		BlockMap[popping] = BlockMap[fulu]
-		MetaDataMap[popping] = MetaDataMap[fulu]
-		AttestationMap[popping] = AttestationMap[fulu]
-		AggregateAttestationMap[popping] = AggregateAttestationMap[fulu]
-		AttesterSlashingMap[popping] = AttesterSlashingMap[fulu]
-		LightClientOptimisticUpdateMap[popping] = LightClientOptimisticUpdateMap[fulu]
-		LightClientFinalityUpdateMap[popping] = LightClientFinalityUpdateMap[fulu]
-		DataColumnSidecarMap[popping] = DataColumnSidecarMap[fulu]
+	cfg := params.BeaconConfig()
+	for _, version := range [][]byte{cfg.PoppingForkVersion, cfg.PopsicleForkVersion} {
+		if len(version) != 4 {
+			continue
+		}
+		fork, fulu := bytesutil.ToBytes4(version), bytesutil.ToBytes4(cfg.FuluForkVersion)
+		BlockMap[fork] = BlockMap[fulu]
+		MetaDataMap[fork] = MetaDataMap[fulu]
+		AttestationMap[fork] = AttestationMap[fulu]
+		AggregateAttestationMap[fork] = AggregateAttestationMap[fulu]
+		AttesterSlashingMap[fork] = AttesterSlashingMap[fulu]
+		LightClientOptimisticUpdateMap[fork] = LightClientOptimisticUpdateMap[fulu]
+		LightClientFinalityUpdateMap[fork] = LightClientFinalityUpdateMap[fulu]
+		DataColumnSidecarMap[fork] = DataColumnSidecarMap[fulu]
 	}
 }

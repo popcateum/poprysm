@@ -20,6 +20,19 @@ const (
 	PoppingMaxPendingDepositsPerEpoch                 = 100
 )
 
+// Popsicle uses whole POP thresholds and a fixed 3/2 decay exponent.
+const (
+	PopsicleStartPOP      uint64 = 40_000_000
+	PopsicleStablePOP     uint64 = 500_000_000
+	PopsicleInitialFactor uint64 = 6400
+	PopsicleStableFactor  uint64 = 193
+)
+
+// HasPopsicleFork reports whether the configuration defines a Popsicle version.
+func (b *BeaconChainConfig) HasPopsicleFork() bool {
+	return len(b.PopsicleForkVersion) == fieldparams.VersionLength
+}
+
 // HasPoppingFork reports whether the network schedules the Popcateum Fulu-compatible fork.
 func (b *BeaconChainConfig) HasPoppingFork() bool {
 	return len(b.PoppingForkVersion) == fieldparams.VersionLength
@@ -37,7 +50,5 @@ const PopcateumBeaconFallback = "enr:-MK4QLMK6CyCrESpDJOuNVxurfMiB2TunX-IE3BDMkF
 var popcateumMainnet []byte
 
 func PopcateumConfig() (*BeaconChainConfig, error) {
-	base := MainnetConfig()
-	base.GenesisValidatorsRoot = PopcateumValidatorsRoot
-	return UnmarshalConfig(popcateumMainnet, base)
+	return UnmarshalConfig(popcateumMainnet, nil)
 }

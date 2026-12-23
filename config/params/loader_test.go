@@ -15,6 +15,7 @@ import (
 
 	"github.com/OffchainLabs/prysm/v7/build/bazel"
 	"github.com/OffchainLabs/prysm/v7/config/params"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
 	"github.com/OffchainLabs/prysm/v7/io/file"
 	"github.com/OffchainLabs/prysm/v7/testing/assert"
 	"github.com/OffchainLabs/prysm/v7/testing/require"
@@ -585,4 +586,46 @@ func TestConfigToYaml_SlotDuration(t *testing.T) {
 		require.Equal(t, uint64(500), got.SlotDurationMillis())
 		require.Equal(t, 500*time.Millisecond, got.SlotDuration())
 	})
+}
+
+func TestPopsicleConfig(t *testing.T) {
+	cfg, err := params.PopcateumConfig()
+	require.NoError(t, err)
+	require.Equal(t, uint64(11000), uint64(cfg.PopsicleForkEpoch))
+	require.Equal(t, uint64(11010), uint64(cfg.GloasForkEpoch))
+	require.Equal(t, cfg.FarFutureEpoch, cfg.HezeForkEpoch)
+	require.DeepEqual(t, []byte{0x90, 0x9c, 0xa7, 0x0b}, cfg.GloasForkVersion)
+	require.DeepEqual(t, []byte{0x90, 0x9c, 0xa7, 0x0c}, cfg.HezeForkVersion)
+	require.DeepEqual(t, []byte{0x90, 0x9c, 0xa7, 0x0a}, cfg.PopsicleForkVersion)
+	if eth := params.MainnetConfig(); eth.HasPopsicleFork() || bytes.Contains(params.ConfigToYaml(eth), []byte("POPSICLE_")) {
+		t.Fatal("Ethereum configuration includes Popsicle")
+	}
+	wire := string(params.ConfigToYaml(cfg))
+	restored, err := params.UnmarshalConfig([]byte(wire), nil)
+	require.NoError(t, err)
+	require.Equal(t, cfg.BaseRewardFactor, restored.BaseRewardFactor)
+	require.Equal(t, cfg.PopsicleForkEpoch, restored.PopsicleForkEpoch)
+	require.Equal(t, cfg.GloasForkEpoch, restored.GloasForkEpoch)
+	require.DeepEqual(t, cfg.GloasForkVersion, restored.GloasForkVersion)
+	require.DeepEqual(t, cfg.PopsicleForkVersion, restored.PopsicleForkVersion)
+	require.Equal(t, "popsicle", restored.ForkVersionNames[[4]byte(cfg.PopsicleForkVersion)])
+	require.Equal(t, cfg.GenesisValidatorsRoot, restored.GenesisValidatorsRoot)
+	require.Equal(t, len(cfg.BlobSchedule), len(restored.BlobSchedule))
+	for _, e := range []primitives.Epoch{10999, 11000, 11009, 11010, 412672, 419072} {
+		require.Equal(t, params.ForkDigestUsingConfig(e, cfg), params.ForkDigestUsingConfig(e, restored))
+	}
+	for _, tt := range []struct{ from, to string }{
+		{"POPSICLE_FORK_VERSION: 0x909ca70a", ""},
+		{"POPSICLE_FORK_EPOCH: 11000", ""},
+		{"POPSICLE_FORK_EPOCH: 11000", "POPSICLE_FORK_EPOCH: not-an-epoch"},
+		{"POPSICLE_FORK_EPOCH: 11000", "POPSICLE_FORK_EPOCH: 11000\nPOPSICLE_FORK_EPOCH: 11001"},
+		{"0x909ca70a", "0x909ca709"}, {"0x909ca70a", "0x909c"},
+		{"POPSICLE_FORK_EPOCH: 11000", "POPSICLE_FORK_EPOCH: 4500"},
+		{"POPSICLE_FORK_EPOCH: 11000", "POPSICLE_FORK_EPOCH: 11010"},
+		{"BASE_REWARD_FACTOR: 6400", "BASE_REWARD_FACTOR: 64"},
+	} {
+		if _, err := params.UnmarshalConfig([]byte(strings.Replace(wire, tt.from, tt.to, 1)), nil); err == nil {
+			t.Fatalf("accepted replacement %q -> %q", tt.from, tt.to)
+		}
+	}
 }
