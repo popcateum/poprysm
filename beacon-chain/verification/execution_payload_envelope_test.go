@@ -2,6 +2,7 @@ package verification
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 
 	ssz "github.com/OffchainLabs/methodical-ssz/ssz"
@@ -181,6 +182,48 @@ func TestEnvelopeVerifier_VerifyExecutionRequestsLimits(t *testing.T) {
 		decoded := &ethpb.SignedExecutionPayloadEnvelope{}
 		require.ErrorIs(t, decoded.UnmarshalSSZ(encoded), ssz.ErrListTooBig)
 	})
+}
+
+func TestEnvelopeVerifier_VerifyTransactionsLimit(t *testing.T) {
+	bid := testExecutionPayloadBid(t, 1, 1, [32]byte{})
+	for _, tc := range []struct {
+		name   string
+		parent uint64
+		limit  int
+	}{
+		{"60M", 60_000_000, 14_662},
+		{"200M", 200_000_000, 48_875},
+		{"exact multiple", 8186, 2},
+		{"one below multiple", 8185, 1},
+		{"small parent", 1023, 0},
+		{"no full ancestor uses bid without growth", 0, int(bid.GasLimit() / 4096)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookup := func(root, hash [32]byte) (uint64, error) {
+				require.Equal(t, bid.ParentBlockRoot(), root)
+				require.Equal(t, bid.ParentBlockHash(), hash)
+				if tc.parent == 0 {
+					return 0, errors.New("no full ancestor")
+				}
+				return tc.parent, nil
+			}
+			for _, count := range []int{tc.limit, tc.limit + 1} {
+				env := testSignedExecutionPayloadEnvelope(t, 1, 1, [32]byte{}, [32]byte{})
+				txs, err := enginev1.NewProgressiveTransactionList(make([][]byte, count))
+				require.NoError(t, err)
+				env.Message.Payload.Transactions = txs
+				wrapped, err := blocks.WrappedROSignedExecutionPayloadEnvelope(env)
+				require.NoError(t, err)
+				v := NewEnvelopeVerifier(wrapped, []Requirement{RequireTransactionsLimitValid})
+				err = v.VerifyTransactionsLimit(bid, lookup)
+				if count == tc.limit {
+					require.NoError(t, err)
+				} else {
+					require.ErrorIs(t, err, ErrTooManyTransactions)
+				}
+			}
+		})
+	}
 }
 
 func TestEnvelopeVerifier_VerifyWithdrawalsLimit(t *testing.T) {

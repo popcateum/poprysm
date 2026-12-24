@@ -4,8 +4,10 @@ import (
 	"context"
 
 	"github.com/OffchainLabs/prysm/v7/async"
+	"github.com/OffchainLabs/prysm/v7/beacon-chain/verification"
 	"github.com/OffchainLabs/prysm/v7/config/params"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/blocks"
+	"github.com/OffchainLabs/prysm/v7/consensus-types/interfaces"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
 	"github.com/OffchainLabs/prysm/v7/time/slots"
 )
@@ -30,7 +32,7 @@ func (s *Service) processPendingPayloadEnvelopeQueue() {
 
 // processPendingPayloadEnvelope retrieves all queued payload envelopes for the
 // given block root and calls ReceiveExecutionPayloadEnvelope on each.
-func (s *Service) processPendingPayloadEnvelope(ctx context.Context, root [32]byte) {
+func (s *Service) processPendingPayloadEnvelope(ctx context.Context, root [32]byte, block interfaces.ReadOnlySignedBeaconBlock) {
 	s.pendingEnvelopeLock.Lock()
 	inner, ok := s.pendingPayloadEnvelopes[root]
 	if !ok {
@@ -40,6 +42,11 @@ func (s *Service) processPendingPayloadEnvelope(ctx context.Context, root [32]by
 	delete(s.pendingPayloadEnvelopes, root)
 	s.pendingEnvelopeLock.Unlock()
 
+	bid, err := block.Block().Body().ExecutionPayloadBid()
+	if err != nil {
+		log.WithError(err).Debug("Could not get bid for pending payload envelope")
+		return
+	}
 	for _, signedEnvelope := range inner {
 		e, err := blocks.WrappedROSignedExecutionPayloadEnvelope(signedEnvelope)
 		if err != nil {
@@ -59,6 +66,11 @@ func (s *Service) processPendingPayloadEnvelope(ctx context.Context, root [32]by
 			continue
 		}
 
+		v := verification.NewEnvelopeVerifier(e, []verification.Requirement{verification.RequireTransactionsLimitValid})
+		if err := v.VerifyTransactionsLimit(bid, s.cfg.chain.GasLimit); err != nil {
+			log.WithError(err).Debug("Ignoring pending payload envelope with invalid transaction count")
+			continue
+		}
 		receiveCtx, cancel := context.WithTimeout(ctx, params.BeaconConfig().SlotDuration())
 		err = s.cfg.chain.ReceiveExecutionPayloadEnvelope(receiveCtx, e)
 		cancel()
@@ -87,7 +99,12 @@ func (s *Service) processPendingPayloadEnvelopes(ctx context.Context) {
 		if !s.cfg.chain.InForkchoice(root) {
 			continue
 		}
-		s.processPendingPayloadEnvelope(ctx, root)
+		// Leave the queue intact for the next sweep until the block is persisted.
+		block, err := s.cfg.beaconDB.Block(ctx, root)
+		if err != nil || blocks.BeaconBlockIsNil(block) != nil {
+			continue
+		}
+		s.processPendingPayloadEnvelope(ctx, root, block)
 	}
 }
 

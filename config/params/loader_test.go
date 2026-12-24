@@ -41,6 +41,41 @@ func TestPoppingConfig(t *testing.T) {
 	}
 }
 
+func TestPopcateumGasLimitSchedule(t *testing.T) {
+	cfg, err := params.PopcateumConfig()
+	require.NoError(t, err)
+	wire, err := params.UnmarshalConfig(params.ConfigToYaml(cfg), nil)
+	require.NoError(t, err)
+
+	for _, config := range []*params.BeaconChainConfig{cfg, wire} {
+		_, active := config.ScheduledGasLimit(config.GloasForkEpoch - 1)
+		require.Equal(t, false, active)
+
+		for _, epoch := range []primitives.Epoch{config.GloasForkEpoch, config.GloasForkEpoch + 1} {
+			gasLimit, active := config.ScheduledGasLimit(epoch)
+			require.Equal(t, true, active)
+			require.Equal(t, uint64(200_000_000), gasLimit)
+		}
+	}
+}
+
+func TestMinTransactionGas(t *testing.T) {
+	cfg, err := params.PopcateumConfig()
+	require.NoError(t, err)
+	require.Equal(t, uint64(4096), cfg.MinTransactionGas)
+	for _, preset := range []*params.BeaconChainConfig{params.MainnetConfig(), params.MinimalSpecConfig()} {
+		require.Equal(t, uint64(4096), preset.MinTransactionGas)
+	}
+
+	cfg.MinTransactionGas = 2048
+	restored, err := params.UnmarshalConfig(params.ConfigToYaml(cfg), nil)
+	require.NoError(t, err)
+	require.Equal(t, cfg.MinTransactionGas, restored.MinTransactionGas)
+
+	_, err = params.UnmarshalConfig([]byte("MIN_TRANSACTION_GAS: 0"), nil)
+	require.ErrorContains(t, "MIN_TRANSACTION_GAS must be positive", err)
+}
+
 func TestUnmarshalConfigCRLF(t *testing.T) {
 	hook := logtest.NewGlobal()
 	cfg, err := params.UnmarshalConfig([]byte("GENESIS_FORK_VERSION: 0x909ca700\r\n"), params.MainnetConfig().Copy())

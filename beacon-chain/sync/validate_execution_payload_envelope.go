@@ -124,6 +124,10 @@ func (s *Service) validateExecutionPayloadEnvelope(ctx context.Context, pid peer
 	if err := v.VerifyExecutionRequestsRoot(bid); err != nil {
 		return pubsub.ValidationReject, err
 	}
+	// [REJECT] The transaction count fits the gas limit allowed by the parent payload.
+	if err := v.VerifyTransactionsLimit(bid, s.cfg.chain.GasLimit); err != nil {
+		return pubsub.ValidationReject, err
+	}
 	// [REJECT] The execution request counts are within their limits.
 	if err := v.VerifyExecutionRequestsLimits(); err != nil {
 		return pubsub.ValidationReject, err

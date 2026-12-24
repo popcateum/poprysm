@@ -28,6 +28,7 @@ type ExecutionPayloadEnvelopeVerifier interface {
 	VerifyPayloadHash(interfaces.ROExecutionPayloadBid) error
 	VerifyExecutionRequestsRoot(interfaces.ROExecutionPayloadBid) error
 	VerifyExecutionRequestsLimits() error
+	VerifyTransactionsLimit(interfaces.ROExecutionPayloadBid, func([32]byte, [32]byte) (uint64, error)) error
 	VerifyWithdrawalsLimit() error
 	VerifySignature(context.Context, state.ReadOnlyBeaconState) error
 	VerifySignatureWithPubkey(pubkey [fieldparams.BLSPubkeyLength]byte, genesisValidatorsRoot [32]byte) error
@@ -49,6 +50,7 @@ var ExecutionPayloadEnvelopeGossipRequirements = []Requirement{
 	RequirePayloadHashValid,
 	RequireExecutionRequestsRootValid,
 	RequireExecutionRequestsLimitsValid,
+	RequireTransactionsLimitValid,
 	RequireWithdrawalsLimitValid,
 	RequireBuilderSignatureValid,
 }
@@ -64,6 +66,7 @@ var (
 	ErrIncorrectEnvelopeBuilder       = errors.New("builder index does not match committed header")
 	ErrIncorrectEnvelopeBlockHash     = errors.New("block hash does not match committed header")
 	ErrIncorrectExecutionRequestsRoot = errors.New("execution requests root does not match committed bid")
+	ErrTooManyTransactions            = errors.New("too many transactions in payload")
 	ErrTooManyWithdrawals             = errors.New("too many withdrawals in payload")
 )
 
@@ -193,6 +196,29 @@ func (v *EnvelopeVerifier) VerifyExecutionRequestsLimits() (err error) {
 		return errors.Wrap(err, "failed to get envelope")
 	}
 	return gloas.ValidateExecutionRequestLengths(env.ExecutionRequests())
+}
+
+// VerifyTransactionsLimit checks the serialized count without allocating a slice per transaction.
+func (v *EnvelopeVerifier) VerifyTransactionsLimit(bid interfaces.ROExecutionPayloadBid, gasLimit func([32]byte, [32]byte) (uint64, error)) (err error) {
+	defer v.record(RequireTransactionsLimitValid, &err)
+	signed, ok := v.e.Proto().(*ethpb.SignedExecutionPayloadEnvelope)
+	if !ok || signed.GetMessage().GetPayload() == nil {
+		return errors.New("missing execution payload")
+	}
+	count := signed.Message.Payload.Transactions.Len()
+	if count == 0 {
+		return nil
+	}
+	// Fork choice resolves the closest full ancestor even across empty parents.
+	maxGas := bid.GasLimit()
+	if parent, err := gasLimit(bid.ParentBlockRoot(), bid.ParentBlockHash()); err == nil && parent != 0 {
+		maxGas = parent + maxGasLimitDelta(parent)
+	}
+	limit := maxGas / params.BeaconConfig().MinTransactionGas
+	if uint64(count) > limit {
+		return fmt.Errorf("%w: %d > %d", ErrTooManyTransactions, count, limit)
+	}
+	return nil
 }
 
 // VerifyWithdrawalsLimit checks that len(payload.withdrawals) <= MAX_WITHDRAWALS_PER_PAYLOAD.

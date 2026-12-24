@@ -162,7 +162,7 @@ func (s *Service) processPendingBlocks(ctx context.Context) error {
 			// Process synchronously because it's likely that the next pending block depends on it.
 			// Columns first: the envelope's availability check reads them from storage.
 			s.processPendingGloasColumns(s.ctx, blkRoot, b)
-			s.processPendingPayloadEnvelope(ctx, blkRoot)
+			s.processPendingPayloadEnvelope(ctx, blkRoot, b)
 			s.processPendingPayloadAttestation(ctx, blkRoot)
 			blkRoots = append(blkRoots, blkRoot)
 

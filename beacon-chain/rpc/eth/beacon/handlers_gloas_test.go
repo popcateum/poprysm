@@ -70,7 +70,10 @@ func (m *mockEnvelopeVerifier) VerifyExecutionRequestsRoot(_ interfaces.ROExecut
 	return m.errExecutionRequests
 }
 func (*mockEnvelopeVerifier) VerifyExecutionRequestsLimits() error { return nil }
-func (*mockEnvelopeVerifier) VerifyWithdrawalsLimit() error        { return nil }
+func (*mockEnvelopeVerifier) VerifyTransactionsLimit(interfaces.ROExecutionPayloadBid, func([32]byte, [32]byte) (uint64, error)) error {
+	return nil
+}
+func (*mockEnvelopeVerifier) VerifyWithdrawalsLimit() error { return nil }
 func (m *mockEnvelopeVerifier) VerifySignature(_ context.Context, _ state.ReadOnlyBeaconState) error {
 	return m.errSignature
 }
@@ -95,6 +98,9 @@ func wireEnvelopeGossipDeps(t *testing.T, s *Server) {
 	s.Blocker = &testutil.MockBlocker{BlockToReturn: gloasBlockWithBid(t, 100, util.GenerateTestSignedExecutionPayloadBid(100))}
 	envRoot := bytesutil.ToBytes32(testSignedEnvelope().Message.BeaconBlockRoot)
 	chain := &chainMock.ChainService{Root: envRoot[:], FinalizedCheckPoint: &ethpb.Checkpoint{}}
+	if s.ForkchoiceFetcher == nil {
+		s.ForkchoiceFetcher = chain
+	}
 	if s.FinalizationFetcher == nil {
 		s.FinalizationFetcher = chain
 	}
@@ -665,6 +671,11 @@ func TestPublishExecutionPayloadEnvelope_GossipValidation(t *testing.T) {
 		return bid
 	}
 
+	oversizedTxs := testSignedEnvelope()
+	txs, err := enginev1.NewProgressiveTransactionList([][]byte{{1}, {2}})
+	require.NoError(t, err)
+	oversizedTxs.Message.Payload.Transactions = txs
+
 	oversizedRequests := testSignedEnvelope()
 	for range params.BeaconConfig().MaxBuilderDepositRequestsPerPayload + 1 {
 		oversizedRequests.Message.ExecutionRequests.BuilderDeposits = append(oversizedRequests.Message.ExecutionRequests.BuilderDeposits, &enginev1.BuilderDepositRequest{
@@ -751,6 +762,16 @@ func TestPublishExecutionPayloadEnvelope_GossipValidation(t *testing.T) {
 			expectedBody: ssz.ErrListTooBig.Error(),
 		},
 		{
+			name:   "transactions over limit",
+			signed: oversizedTxs,
+			blocker: &testutil.MockBlocker{BlockToReturn: gloasBlockWithBid(t, envSlot, func() *ethpb.SignedExecutionPayloadBid {
+				bid := matchingBid(oversizedTxs)
+				bid.Message.GasLimit = 5000
+				return bid
+			}())},
+			expectedBody: "too many transactions in payload",
+		},
+		{
 			// Bid-consistent envelope with a garbage signature must fail the final check.
 			name:         "invalid signature",
 			blocker:      &testutil.MockBlocker{BlockToReturn: gloasBlockWithBid(t, envSlot, matchingBid(signed))},
@@ -782,6 +803,7 @@ func TestPublishExecutionPayloadEnvelope_GossipValidation(t *testing.T) {
 			}
 			chainSvc := &chainMock.ChainService{Root: headRoot[:], State: headState}
 			s := &Server{
+				ForkchoiceFetcher:       chainSvc,
 				Blocker:                 tc.blocker,
 				HeadFetcher:             chainSvc,
 				SyncChecker:             &mockSync.Sync{IsSyncing: false},

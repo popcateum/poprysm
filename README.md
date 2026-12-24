@@ -18,12 +18,12 @@ The upstream Docker cross-build accepts `make dist poprysm` on its supported bui
 
 Run **Poprysm release binaries** from `main` with an existing release tag. The workflow builds Linux (amd64 and arm64) and Windows (amd64) from that tag. It stores artifacts for seven days and does not publish a release.
 
-Build both macOS archives locally on a Mac with Xcode Command Line Tools. For example, to rebuild v7.3.5, run
+Build both macOS archives locally on a Mac with Xcode Command Line Tools. For example, to rebuild v7.3.6, run
 
 ```sh
-git fetch origin tag v7.3.5
-./hack/build-poprysm-release.sh v7.3.5 arm64
-./hack/build-poprysm-release.sh v7.3.5 amd64
+git fetch origin tag v7.3.6
+./hack/build-poprysm-release.sh v7.3.6 arm64
+./hack/build-poprysm-release.sh v7.3.6 amd64
 ```
 
 The script builds a temporary checkout and writes the archives to `dist/`. It runs tests and CLI checks on the native architecture. For a cross-build it verifies the Mach-O architecture. Test the resulting executable on the target architecture before publishing.
@@ -60,6 +60,8 @@ Starting with epoch 4,500, each epoch adds a deposit budget of `floor(total acti
 | Popping | Epoch 4500, fork version `0x909ca709`, Fulu beacon API and SSZ schema |
 | Popsicle | Epoch 11000, fork version `0x909ca70a`, Fulu beacon API and SSZ schema |
 | Glamsterdam | Gloas at epoch 11010, fork version `0x909ca70b`, Amsterdam at Unix time 1798056258 |
+| Default validator gas target | 200,000,000 from epoch 11010. Explicit proposer preferences take precedence. |
+| Gloas gossip | `MIN_TRANSACTION_GAS=4096` bounds the transaction count in a payload. Wallet gas estimates and transaction fees are unchanged. |
 | Heze | Reserved version `0x909ca70c`, no activation epoch |
 | Reward factor | 6,400 before Popsicle. [Stake-dependent after activation](tools/popsicle/README.md) |
 | Execution chain and network ID | 1213 |

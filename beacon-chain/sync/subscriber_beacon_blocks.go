@@ -87,7 +87,7 @@ func (s *Service) beaconBlockSubscriber(ctx context.Context, msg proto.Message) 
 		return errors.Wrap(err, "process pending atts for block")
 	}
 
-	go s.processPendingPayloadEnvelope(s.ctx, root)
+	go s.processPendingPayloadEnvelope(s.ctx, root, signed)
 
 	s.processPendingGloasColumns(s.ctx, root, signed)
 	go s.processPendingPayloadAttestation(s.ctx, root)

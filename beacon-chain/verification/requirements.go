@@ -36,6 +36,7 @@ const (
 	RequirePayloadHashValid
 	RequireExecutionRequestsRootValid
 	RequireExecutionRequestsLimitsValid
+	RequireTransactionsLimitValid
 	RequireWithdrawalsLimitValid
 	RequireEnvelopeSlotAboveFinalized
 	RequireEnvelopeSlotMatchesBlock

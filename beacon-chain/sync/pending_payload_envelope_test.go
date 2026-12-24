@@ -33,7 +33,7 @@ func TestProcessPendingPayloadEnvelope_NoPendingEnvelope(t *testing.T) {
 		cfg:                      &config{chain: &mock.ChainService{}},
 	}
 	root := [32]byte{0x01}
-	s.processPendingPayloadEnvelope(context.Background(), root)
+	s.processPendingPayloadEnvelope(context.Background(), root, nil)
 }
 
 func TestProcessPendingPayloadEnvelope_AlreadySeen(t *testing.T) {
@@ -66,7 +66,7 @@ func TestProcessPendingPayloadEnvelope_AlreadySeen(t *testing.T) {
 	s.pendingPayloadEnvelopes[root] = map[uint64]*ethpb.SignedExecutionPayloadEnvelope{uint64(builderIdx): env}
 
 	s.setSeenPayloadEnvelope(root, builderIdx)
-	s.processPendingPayloadEnvelope(ctx, root)
+	s.processPendingPayloadEnvelope(ctx, root, signedBlock)
 	require.Equal(t, 0, len(s.pendingPayloadEnvelopes))
 }
 
@@ -113,11 +113,31 @@ func TestProcessPendingPayloadEnvelope_HappyPath(t *testing.T) {
 	s.pendingPayloadEnvelopes[root] = map[uint64]*ethpb.SignedExecutionPayloadEnvelope{uint64(builderIdx): env}
 
 	require.Equal(t, false, s.hasSeenPayloadEnvelope(root, builderIdx))
-	s.processPendingPayloadEnvelope(ctx, root)
+	s.processPendingPayloadEnvelope(ctx, root, signedBlock)
 	require.Equal(t, 0, len(s.pendingPayloadEnvelopes))
 	require.Equal(t, true, s.hasSeenPayloadEnvelope(root, builderIdx))
 	require.Equal(t, true, broadcaster.BroadcastCalled.Load())
 	require.Equal(t, true, chainService.ReceivePayloadEnvelopeCtxHadDeadline)
+}
+
+func TestProcessPendingPayloadEnvelope_TooManyTransactions(t *testing.T) {
+	s, _, builder, root := setupExecutionPayloadEnvelopeService(t, 1, 1)
+	s.badBlockCache = lruwrpr.New(10)
+	chain := s.cfg.chain.(*mock.ChainService)
+	block, err := s.cfg.beaconDB.Block(t.Context(), root)
+	require.NoError(t, err)
+	bid, err := block.Block().Body().ExecutionPayloadBid()
+	require.NoError(t, err)
+	chain.ForkchoiceGasLimits = map[[32]byte]uint64{bid.ParentBlockRoot(): 5000}
+	env := testSignedExecutionPayloadEnvelope(t, 1, builder, root, bid.BlockHash())
+	env.Message.Payload.Transactions, err = enginev1.NewProgressiveTransactionList([][]byte{{1}, {2}})
+	require.NoError(t, err)
+	s.pendingPayloadEnvelopes[root] = map[uint64]*ethpb.SignedExecutionPayloadEnvelope{uint64(builder): env}
+
+	s.processPendingPayloadEnvelope(t.Context(), root, block)
+	require.Equal(t, false, chain.ReceivePayloadEnvelopeCtxHadDeadline)
+	require.Equal(t, false, s.hasSeenPayloadEnvelope(root, builder))
+	require.Equal(t, false, s.cfg.p2p.(*p2ptesting.TestP2P).BroadcastCalled.Load())
 }
 
 func TestProcessPendingPayloadEnvelope_DoesNotBroadcastOnReceiveError(t *testing.T) {
@@ -158,7 +178,7 @@ func TestProcessPendingPayloadEnvelope_DoesNotBroadcastOnReceiveError(t *testing
 	env := testSignedExecutionPayloadEnvelope(t, 1, builderIdx, root, blockHash)
 	s.pendingPayloadEnvelopes[root] = map[uint64]*ethpb.SignedExecutionPayloadEnvelope{uint64(builderIdx): env}
 
-	s.processPendingPayloadEnvelope(ctx, root)
+	s.processPendingPayloadEnvelope(ctx, root, signedBlock)
 	require.Equal(t, false, broadcaster.BroadcastCalled.Load())
 	require.Equal(t, false, s.hasSeenPayloadEnvelope(root, builderIdx))
 }

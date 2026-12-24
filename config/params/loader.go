@@ -124,6 +124,9 @@ func UnmarshalConfig(yamlFile []byte, conf *BeaconChainConfig) (*BeaconChainConf
 			log.WithError(err).Error("There were some issues parsing the config from a yaml file")
 		}
 	}
+	if conf.MinTransactionGas == 0 {
+		return nil, errors.New("MIN_TRANSACTION_GAS must be positive")
+	}
 	if !hasConfigName {
 		conf.ConfigName = DevnetName
 	}
@@ -334,6 +337,7 @@ func ConfigToYaml(cfg *BeaconChainConfig) []byte {
 		fmt.Sprintf("ATTESTATION_SUBNET_PREFIX_BITS: %d", cfg.AttestationSubnetPrefixBits),
 		fmt.Sprintf("SUBNETS_PER_NODE: %d", cfg.SubnetsPerNode),
 		fmt.Sprintf("NODE_ID_BITS: %d", cfg.NodeIdBits),
+		fmt.Sprintf("MIN_TRANSACTION_GAS: %d", cfg.MinTransactionGas),
 		fmt.Sprintf("MAX_PAYLOAD_SIZE: %d", cfg.MaxPayloadSize),
 		fmt.Sprintf("ATTESTATION_SUBNET_COUNT: %d", cfg.AttestationSubnetCount),
 		fmt.Sprintf("ATTESTATION_PROPAGATION_SLOT_RANGE: %d", cfg.AttestationPropagationSlotRange),

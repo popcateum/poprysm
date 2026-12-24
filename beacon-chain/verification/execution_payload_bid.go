@@ -213,6 +213,11 @@ func (v *BidVerifier) VerifyGasLimitTargetCompatible(parentGasLimit, targetGasLi
 	return nil
 }
 
+// maxGasLimitDelta returns the largest gas limit change permitted by EIP-1559.
+func maxGasLimitDelta(parent uint64) uint64 {
+	return max(parent/1024, 1) - 1
+}
+
 // isGasLimitTargetCompatible reports whether gasLimit is compatible with
 // targetGasLimit under the EIP-1559 transition rule from parentGasLimit.
 //
@@ -235,7 +240,7 @@ func (v *BidVerifier) VerifyGasLimitTargetCompatible(parentGasLimit, targetGasLi
 //	    return gas_limit == target_gas_limit
 //	</spec>
 func isGasLimitTargetCompatible(parentGasLimit, gasLimit, targetGasLimit uint64) bool {
-	maxDiff := max(parentGasLimit/1024, 1) - 1
+	maxDiff := maxGasLimitDelta(parentGasLimit)
 	minLimit := parentGasLimit - maxDiff
 	maxLimit := parentGasLimit + maxDiff
 	return gasLimit == min(max(targetGasLimit, minLimit), maxLimit)

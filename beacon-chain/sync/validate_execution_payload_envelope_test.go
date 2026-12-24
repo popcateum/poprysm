@@ -136,6 +136,27 @@ func TestValidateExecutionPayloadEnvelope_ErrorPathsWithMock(t *testing.T) {
 	}
 }
 
+func TestValidateExecutionPayloadEnvelope_TransactionLimit(t *testing.T) {
+	s, _, builder, root := setupExecutionPayloadEnvelopeService(t, 1, 1)
+	s.badBlockCache = lruwrpr.New(10)
+	s.newExecutionPayloadEnvelopeVerifier = verification.NewEnvelopeVerifier
+	block, err := s.cfg.beaconDB.Block(t.Context(), root)
+	require.NoError(t, err)
+	bid, err := block.Block().Body().ExecutionPayloadBid()
+	require.NoError(t, err)
+	s.cfg.chain.(*mock.ChainService).ForkchoiceGasLimits = map[[32]byte]uint64{bid.ParentBlockRoot(): 5000}
+	env := testSignedExecutionPayloadEnvelope(t, 1, builder, root, bid.BlockHash())
+	env.Message.Payload.Transactions, err = enginev1.NewProgressiveTransactionList([][]byte{{1}, {2}})
+	require.NoError(t, err)
+	msg := envelopeToPubsub(t, s, s.cfg.p2p, env)
+
+	result, err := s.validateExecutionPayloadEnvelope(t.Context(), "", msg)
+	require.Equal(t, pubsub.ValidationReject, result)
+	require.ErrorIs(t, err, verification.ErrTooManyTransactions)
+	require.Equal(t, false, s.hasSeenPayloadEnvelope(root, builder))
+	require.Equal(t, true, msg.ValidatorData == nil)
+}
+
 func TestValidateExecutionPayloadEnvelope_HappyPath(t *testing.T) {
 	ctx := context.Background()
 	s, msg, builderIdx, root := setupExecutionPayloadEnvelopeService(t, 1, 1)
@@ -289,6 +310,10 @@ func (m *mockExecutionPayloadEnvelopeVerifier) VerifyExecutionRequestsLimits() e
 	return m.errExecutionRequestsLimits
 }
 
+func (m *mockExecutionPayloadEnvelopeVerifier) VerifyTransactionsLimit(_ interfaces.ROExecutionPayloadBid, _ func([32]byte, [32]byte) (uint64, error)) error {
+	return nil
+}
+
 func (m *mockExecutionPayloadEnvelopeVerifier) VerifyWithdrawalsLimit() error {
 	return m.errWithdrawalsLimit
 }
@@ -346,6 +371,11 @@ func (r *recordingEnvelopeVerifier) VerifyExecutionRequestsRoot(_ interfaces.ROE
 
 func (r *recordingEnvelopeVerifier) VerifyExecutionRequestsLimits() error {
 	r.recorded[verification.RequireExecutionRequestsLimitsValid] = true
+	return nil
+}
+
+func (r *recordingEnvelopeVerifier) VerifyTransactionsLimit(_ interfaces.ROExecutionPayloadBid, _ func([32]byte, [32]byte) (uint64, error)) error {
+	r.recorded[verification.RequireTransactionsLimitValid] = true
 	return nil
 }
 
@@ -424,7 +454,11 @@ func newEnvelopeServiceForTest(t *testing.T, envelopeSlot, blockSlot primitives.
 	}
 
 	bid := util.GenerateTestSignedExecutionPayloadBid(blockSlot)
+	requestsRoot, err := (&enginev1.ExecutionRequestsGloas{}).HashTreeRoot()
+	require.NoError(t, err)
+	bid.Message.ExecutionRequestsRoot = requestsRoot[:]
 	sb := util.NewBeaconBlockGloas()
+	sb.Block.ParentRoot = bid.Message.ParentBlockRoot
 	sb.Block.Slot = blockSlot
 	sb.Block.Body.SignedExecutionPayloadBid = bid
 	signedBlock, err := blocks.NewSignedBeaconBlock(sb)
