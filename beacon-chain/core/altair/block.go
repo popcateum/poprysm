@@ -105,6 +105,8 @@ func processSyncAggregate(ctx context.Context, s state.BeaconState, sync *ethpb.
 		return nil, nil, 0, err
 	}
 
+	// Popcateum credits the proposer after all seat penalties, including at zero balance.
+	deferProposerCredit := params.BeaconConfig().HasPopsicleFork()
 	earnedProposerReward := uint64(0)
 	for i := uint64(0); i < sync.SyncCommitteeBits.Len(); i++ {
 		vIdx, exists := s.ValidatorIndexByPubkey(bytesutil.ToBytes48(committeeKeys[i]))
@@ -122,6 +124,11 @@ func processSyncAggregate(ctx context.Context, s state.BeaconState, sync *ethpb.
 			if err := helpers.IncreaseBalance(s, vIdx, participantReward); err != nil {
 				return nil, nil, 0, err
 			}
+			if !deferProposerCredit {
+				if err := helpers.IncreaseBalance(s, proposerIndex, proposerReward); err != nil {
+					return nil, nil, 0, err
+				}
+			}
 			earnedProposerReward += proposerReward
 		} else {
 			if err := helpers.DecreaseBalance(s, vIdx, participantReward); err != nil {
@@ -129,8 +136,10 @@ func processSyncAggregate(ctx context.Context, s state.BeaconState, sync *ethpb.
 			}
 		}
 	}
-	if err := helpers.IncreaseBalance(s, proposerIndex, earnedProposerReward); err != nil {
-		return nil, nil, 0, err
+	if deferProposerCredit {
+		if err := helpers.IncreaseBalance(s, proposerIndex, earnedProposerReward); err != nil {
+			return nil, nil, 0, err
+		}
 	}
 	return s, votedKeys, earnedProposerReward, err
 }

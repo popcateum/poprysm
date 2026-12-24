@@ -400,7 +400,7 @@ func TestBlocksQueue_SinglePeerResumesAfterEmptyRanges(t *testing.T) {
 	mc, host, _ := initializeTestServices(t, []primitives.Slot{100, 109, 660}, nil)
 	id := connectPeer(t, host, &peerData{blocks: []primitives.Slot{109, 660}, headSlot: 100}, host.Peers())
 	queue := newBlocksQueue(ctx, &blocksQueueConfig{
-		chain: mc, p2p: host, clock: startup.NewClock(mc.Genesis, mc.ValidatorsRoot), mode: modeNonConstrained, highestExpectedSlot: 105,
+		chain: mc, p2p: host, clock: startup.NewClock(makeGenesisTime(660), mc.ValidatorsRoot), mode: modeNonConstrained, highestExpectedSlot: 105,
 	})
 	retry := queue.onProcessSkippedEvent(ctx)
 	for _, span := range [][2]primitives.Slot{{100, 109}, {109, 660}} {
@@ -1057,6 +1057,7 @@ func TestBlocksQueue_onProcessSkippedEvent(t *testing.T) {
 		fetcher := newBlocksFetcher(ctx, &blocksFetcherConfig{
 			chain: mc,
 			p2p:   p,
+			clock: startup.NewClock(makeGenesisTime(320), [32]byte{}),
 		})
 		queue := newBlocksQueue(ctx, &blocksQueueConfig{
 			blocksFetcher:       fetcher,
@@ -1177,7 +1178,7 @@ func TestBlocksQueue_stuckInUnfavourableFork(t *testing.T) {
 			Epoch: finalizedEpoch,
 			Root:  fmt.Appendf(nil, "finalized_root %d", finalizedEpoch),
 		},
-		Genesis:        time.Now(),
+		Genesis:        makeGenesisTime(primitives.Slot(len(chain2))),
 		ValidatorsRoot: [32]byte{},
 	}
 
@@ -1244,16 +1245,16 @@ func TestBlocksQueue_stuckInUnfavourableFork(t *testing.T) {
 		handlerFn := queue.onProcessSkippedEvent(ctx)
 		assert.Equal(t, lookaheadSteps, len(queue.smm.machines))
 		updatedState, err := handlerFn(queue.smm.machines[machineSlots[len(machineSlots)-1]], nil)
-		assert.ErrorContains(t, "invalid range for non-skipped slot", err)
+		// The local clock caps the peer target within the contiguous retry window.
+		assert.NoError(t, err)
 		assert.Equal(t, stateSkipped, updatedState)
-		assert.Equal(t, lookaheadSteps-1, len(queue.smm.machines))
+		assert.Equal(t, lookaheadSteps, len(queue.smm.machines))
+		assert.Equal(t, stateNew, queue.smm.machines[machineSlots[len(machineSlots)-1]].state)
 		assert.LogsDoNotContain(t, hook, "Searching for alternative blocks")
 		assert.LogsDoNotContain(t, hook, "No alternative blocks found for peer")
 		hook.Reset()
 
-		// The last machine got removed (it was for non-skipped slot, which fails).
-		queue.smm.addStateMachine(machineSlots[len(machineSlots)-1])
-		assert.Equal(t, lookaheadSteps, len(queue.smm.machines))
+		// Mark the whole retry window as skipped to exercise fork backtracking.
 		for _, slot := range machineSlots {
 			fsm, ok := queue.smm.findStateMachine(slot)
 			require.Equal(t, true, ok)
@@ -1264,9 +1265,11 @@ func TestBlocksQueue_stuckInUnfavourableFork(t *testing.T) {
 		queue.staleEpochs[slots.ToEpoch(machineSlots[0])] = maxResetAttempts
 		handlerFn = queue.onProcessSkippedEvent(ctx)
 		updatedState, err = handlerFn(queue.smm.machines[machineSlots[len(machineSlots)-1]], nil)
-		assert.ErrorContains(t, "invalid range for non-skipped slot", err)
+		// The local clock caps the peer target within the contiguous retry window.
+		assert.NoError(t, err)
 		assert.Equal(t, stateSkipped, updatedState)
-		assert.Equal(t, lookaheadSteps-1, len(queue.smm.machines))
+		assert.Equal(t, lookaheadSteps, len(queue.smm.machines))
+		assert.Equal(t, stateNew, queue.smm.machines[machineSlots[len(machineSlots)-1]].state)
 		assert.LogsContain(t, hook, "Searching for alternative blocks")
 		assert.LogsContain(t, hook, "No alternative blocks found for peer")
 	})
@@ -1297,16 +1300,16 @@ func TestBlocksQueue_stuckInUnfavourableFork(t *testing.T) {
 		handlerFn := queue.onProcessSkippedEvent(ctx)
 		assert.Equal(t, lookaheadSteps, len(queue.smm.machines))
 		updatedState, err := handlerFn(queue.smm.machines[machineSlots[len(machineSlots)-1]], nil)
-		assert.ErrorContains(t, "invalid range for non-skipped slot", err)
+		// The local clock caps the peer target within the contiguous retry window.
+		assert.NoError(t, err)
 		assert.Equal(t, stateSkipped, updatedState)
-		assert.Equal(t, lookaheadSteps-1, len(queue.smm.machines))
+		assert.Equal(t, lookaheadSteps, len(queue.smm.machines))
+		assert.Equal(t, stateNew, queue.smm.machines[machineSlots[len(machineSlots)-1]].state)
 		assert.LogsDoNotContain(t, hook, "Searching for alternative blocks")
 		assert.LogsDoNotContain(t, hook, "No alternative blocks found for peer")
 		hook.Reset()
 
-		// The last machine got removed (it was for non-skipped slot, which fails).
-		queue.smm.addStateMachine(machineSlots[len(machineSlots)-1])
-		assert.Equal(t, lookaheadSteps, len(queue.smm.machines))
+		// Mark the whole retry window as skipped to exercise fork backtracking.
 		for _, slot := range machineSlots {
 			fsm, ok := queue.smm.findStateMachine(slot)
 			require.Equal(t, true, ok)
@@ -1596,6 +1599,7 @@ func TestBlocksQueue_waitHighestExpectedSlot_ExtendsTargetWithinCurrentEpoch(t *
 	fetcher := newBlocksFetcher(ctx, &blocksFetcherConfig{
 		chain: mc,
 		p2p:   p2p,
+		clock: startup.NewClock(makeGenesisTime(latestPeerHead), [32]byte{}),
 	})
 	fetcher.mode = modeNonConstrained
 
@@ -1646,7 +1650,9 @@ func TestPopcateumMissedSlotRecovery(t *testing.T) {
 	root := cache.rootCache[349287]
 	mc.Root = root[:]
 	mc.FinalizedCheckPoint.Epoch = 10913
-	s := &Service{cfg: &Config{Chain: mc, P2P: host, DB: db}, clock: startup.NewClock(mc.Genesis, mc.ValidatorsRoot)}
+	// Use the incident slot rather than the mock genesis clock at slot zero.
+	clock, _ := newClockAtSlot(349293)
+	s := &Service{cfg: &Config{Chain: mc, P2P: host, DB: db}, clock: clock}
 	q, err := s.startBlocksQueue(ctx, 349291, modeNonConstrained)
 	require.NoError(t, err)
 	defer func() { cancel(); require.NoError(t, q.stop()) }()

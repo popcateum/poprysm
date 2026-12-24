@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	ssz "github.com/OffchainLabs/methodical-ssz/ssz"
 	"github.com/OffchainLabs/prysm/v7/api"
@@ -60,6 +61,9 @@ func (m *mockEnvelopeVerifier) VerifySlotAboveFinalized(_ primitives.Epoch) erro
 func (m *mockEnvelopeVerifier) VerifySlotMatchesBlock(_ primitives.Slot) error {
 	return m.errSlotMatchesBlock
 }
+func (*mockEnvelopeVerifier) VerifyPayloadMatchesBlock(_ interfaces.ReadOnlyBeaconBlock, _ interfaces.ROExecutionPayloadBid, _ time.Time) error {
+	return nil
+}
 func (m *mockEnvelopeVerifier) VerifyBuilderValid(_ interfaces.ROExecutionPayloadBid) error {
 	return m.errBuilderValid
 }
@@ -70,10 +74,12 @@ func (m *mockEnvelopeVerifier) VerifyExecutionRequestsRoot(_ interfaces.ROExecut
 	return m.errExecutionRequests
 }
 func (*mockEnvelopeVerifier) VerifyExecutionRequestsLimits() error { return nil }
-func (*mockEnvelopeVerifier) VerifyTransactionsLimit(interfaces.ROExecutionPayloadBid, func([32]byte, [32]byte) (uint64, error)) error {
+func (*mockEnvelopeVerifier) VerifyWithdrawalsLimit() error        { return nil }
+func (*mockEnvelopeVerifier) VerifyTransactionsLimit(_ interfaces.ROExecutionPayloadBid, _ uint64, _ bool) error {
 	return nil
 }
-func (*mockEnvelopeVerifier) VerifyWithdrawalsLimit() error { return nil }
+func (*mockEnvelopeVerifier) VerifyNoEmptyTransactions() error { return nil }
+func (*mockEnvelopeVerifier) VerifyExecutionBlockHash() error  { return nil }
 func (m *mockEnvelopeVerifier) VerifySignature(_ context.Context, _ state.ReadOnlyBeaconState) error {
 	return m.errSignature
 }
@@ -106,6 +112,9 @@ func wireEnvelopeGossipDeps(t *testing.T, s *Server) {
 	}
 	if s.HeadFetcher == nil {
 		s.HeadFetcher = chain
+	}
+	if s.ForkchoiceFetcher == nil {
+		s.ForkchoiceFetcher = chain
 	}
 	if s.SyncChecker == nil {
 		s.SyncChecker = &mockSync.Sync{IsSyncing: false}
@@ -803,9 +812,9 @@ func TestPublishExecutionPayloadEnvelope_GossipValidation(t *testing.T) {
 			}
 			chainSvc := &chainMock.ChainService{Root: headRoot[:], State: headState}
 			s := &Server{
-				ForkchoiceFetcher:       chainSvc,
 				Blocker:                 tc.blocker,
 				HeadFetcher:             chainSvc,
+				ForkchoiceFetcher:       chainSvc,
 				SyncChecker:             &mockSync.Sync{IsSyncing: false},
 				PayloadEnvelopeVerifier: verification.NewEnvelopeVerifier,
 			}

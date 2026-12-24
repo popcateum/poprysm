@@ -22,11 +22,11 @@ var clientName = "Prysm"
 func UsePoprysm() {
 	clientName = "Poprysm"
 	if gitTag == "Unknown" || gitTag == "{STABLE_GIT_TAG}" {
-		gitTag = "v7.3.6"
+		gitTag = "v7.3.7"
 	}
 }
 
-func Poprysm() string { return BuildData() + " (Prysm v7.3.2)" }
+func Poprysm() string { return BuildData() + " (Prysm v7.5.0-rc.2)" }
 
 // Version returns the version string of this build.
 func Version() string {

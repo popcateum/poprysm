@@ -1,6 +1,6 @@
 # Poprysm
 
-Poprysm runs the Popcateum consensus layer, branded **Popcorn**. Its two commands are `poprysm beacon` and `poprysm validator`. This version is based on Prysm v7.3.2 and includes the Popcateum mainnet schedule through Popsicle and Glamsterdam.
+Poprysm runs the Popcateum consensus layer, branded **Popcorn**. Its two commands are `poprysm beacon` and `poprysm validator`. This version is based on Prysm v7.5.0-rc.2 and includes the Popcateum mainnet schedule through Popsicle and Glamsterdam.
 
 ## Build
 
@@ -18,12 +18,12 @@ The upstream Docker cross-build accepts `make dist poprysm` on its supported bui
 
 Run **Poprysm release binaries** from `main` with an existing release tag. The workflow builds Linux (amd64 and arm64) and Windows (amd64) from that tag. It stores artifacts for seven days and does not publish a release.
 
-Build both macOS archives locally on a Mac with Xcode Command Line Tools. For example, to rebuild v7.3.6, run
+Build both macOS archives locally on a Mac with Xcode Command Line Tools. For example, to rebuild v7.3.7, run
 
 ```sh
-git fetch origin tag v7.3.6
-./hack/build-poprysm-release.sh v7.3.6 arm64
-./hack/build-poprysm-release.sh v7.3.6 amd64
+git fetch origin tag v7.3.7
+./hack/build-poprysm-release.sh v7.3.7 arm64
+./hack/build-poprysm-release.sh v7.3.7 amd64
 ```
 
 The script builds a temporary checkout and writes the archives to `dist/`. It runs tests and CLI checks on the native architecture. For a cross-build it verifies the Mach-O architecture. Test the resulting executable on the target architecture before publishing.

@@ -1090,11 +1090,8 @@ func (s *Store) getStateUsingStateDiff(ctx context.Context, blockRoot [32]byte) 
 
 	st, err := s.stateByDiff(ctx, slot)
 	if err != nil {
-		if errors.Is(err, errSnapshotNotFound) {
-			// Let historical reads replay from older snapshots without relaxing startup validation.
-			return nil, fmt.Errorf("%w: %w", ErrNotFoundState, err)
-		}
-		return nil, err
+		// Let historical reads replay from older snapshots without relaxing startup validation.
+		return nil, wrapMissingStateDiffSnapshot(err)
 	}
 	if st == nil || st.IsNil() {
 		return nil, ErrNotFoundState
@@ -1109,13 +1106,15 @@ func (s *Store) getStateUsingStateDiff(ctx context.Context, blockRoot [32]byte) 
 	if blk == nil || blk.IsNil() {
 		// Existing databases may have state summaries without corresponding blocks.
 		// In that case we return the slot-derived state but mark the verification gap.
-		log.WithField("blockRoot", fmt.Sprintf("%#x", blockRoot)).Warn("Block not found for state-diff root verification; returning unverified state")
+		log.WithField("blockRoot", bytesutil.ShortRoot(blockRoot[:])).Warning("Block not found for state-diff root verification; returning unverified state")
 		return st, nil
 	}
+	verifyStart := time.Now()
 	stateRoot, err := st.HashTreeRoot(ctx)
 	if err != nil {
 		return nil, err
 	}
+	stateDiffHTRVerifyTime.Observe(msSince(verifyStart))
 	if stateRoot != blk.Block().StateRoot() {
 		return nil, errors.Wrap(ErrNotFoundState, "state root mismatch for block")
 	}

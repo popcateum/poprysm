@@ -145,10 +145,12 @@ type Service struct {
 	ctx                                  context.Context
 	cancel                               context.CancelFunc
 	slotToPendingBlocks                  *gcache.Cache
-	seenPendingBlocks                    map[[32]byte]bool
+	seenPendingBlocks                    map[[32]byte]parentLink
 	blkRootToPendingAtts                 map[[32]byte][]any
 	pendingAttSenders                    map[[32]byte]map[peer.ID]bool
 	pendingAttRequestPeers               map[peer.ID]bool
+	pendingAttVerifiedRoots              map[[32]byte]bool
+	pendingAttRequestedRoots             map[[32]byte]bool
 	subHandler                           *subTopicHandler
 	pendingAttsLock                      sync.RWMutex
 	pendingQueueLock                     sync.RWMutex
@@ -160,7 +162,8 @@ type Service struct {
 	seenBlockLock                        sync.RWMutex
 	seenBlockCache                       *lru.Cache
 	seenPayloadEnvelopeCache             *lru.Cache
-	seenExecutionPayloadBidCache         *slotAwareCache
+	executionPayloadBidCounts            *slotAwareCache
+	executionPayloadBidCountLock         sync.Mutex
 	highestExecutionPayloadBidCache      *cache.HighestExecutionPayloadBidCache
 	seenBlobLock                         sync.RWMutex
 	seenBlobCache                        *lru.Cache
@@ -231,7 +234,7 @@ func NewService(ctx context.Context, opts ...Option) *Service {
 		orphanedOriginStreak:       &atomic.Int64{},
 		cfg:                        &config{clock: startup.NewClock(time.Unix(0, 0), [32]byte{})},
 		slotToPendingBlocks:        gcache.New(pendingBlockExpTime /* exp time */, 0 /* disable janitor */),
-		seenPendingBlocks:          make(map[[32]byte]bool),
+		seenPendingBlocks:          make(map[[32]byte]parentLink),
 		blkRootToPendingAtts:       make(map[[32]byte][]any),
 		pendingGloasColumns:        make(map[[32]byte]*pendingGloasEntry),
 		dataColumnLogCh:            make(chan dataColumnLogEntry, 1000),
@@ -396,9 +399,12 @@ func (s *Service) Stop() error {
 	for _, p := range s.cfg.p2p.Host().Mux().Protocols() {
 		s.cfg.p2p.Host().RemoveStreamHandler(p)
 	}
-	for _, t := range s.cfg.p2p.PubSub().GetTopics() {
+	topics := s.cfg.p2p.PubSub().GetTopics()
+	for _, t := range topics {
 		s.unSubscribeFromTopic(t)
 	}
+
+	logTopicChanges(unsubscribedAction, topics)
 
 	return nil
 }
@@ -428,7 +434,7 @@ func (s *Service) HighestExecutionPayloadBidCache() *cache.HighestExecutionPaylo
 func (s *Service) initCaches() {
 	s.seenBlockCache = lruwrpr.New(seenBlockSize)
 	s.seenPayloadEnvelopeCache = lruwrpr.New(seenPayloadEnvelopeSize)
-	s.seenExecutionPayloadBidCache = newSlotAwareCache(seenExecutionPayloadBidSize)
+	s.executionPayloadBidCounts = newSlotAwareCache(seenExecutionPayloadBidSize)
 	s.highestExecutionPayloadBidCache = cache.NewHighestExecutionPayloadBidCache()
 	s.seenBlobCache = lruwrpr.New(seenBlockSize * params.BeaconConfig().DeprecatedMaxBlobsPerBlockElectra)
 	s.seenDataColumnCache = newSlotAwareCache(seenDataColumnSize)
@@ -444,6 +450,8 @@ func (s *Service) initCaches() {
 	s.badPayloadCache = lruwrpr.New(badBlockSize)
 	s.pendingAttSenders = make(map[[32]byte]map[peer.ID]bool)
 	s.pendingAttRequestPeers = make(map[peer.ID]bool)
+	s.pendingAttVerifiedRoots = make(map[[32]byte]bool)
+	s.pendingAttRequestedRoots = make(map[[32]byte]bool)
 }
 
 func (s *Service) waitForChainStart() {

@@ -3,6 +3,7 @@ package genesis_test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/OffchainLabs/prysm/v7/beacon-chain/core/transition"
@@ -83,6 +84,15 @@ func TestPopcateumEmptySlotForkTransitions(t *testing.T) {
 			original, err := st.HashTreeRoot(t.Context())
 			if err != nil {
 				t.Fatal(err)
+			}
+			// Pin the accelerated mainnet fixture to Poprysm v7.3.6 across the upstream rebase.
+			expected := map[primitives.Epoch]string{
+				7: "b9fea001d06ef46d604d8d6b91ddc39d36fa60f9964fbe176ca7ae30ba2a1cff",
+				8: "95aa3b15f82752e23f5bf41c6c2c8497069034f1d8b2de6a4f7f0ffb4b51bfcb",
+				9: "2a4b551a8da0672ccbf8d17395ee3f02cc11941ab33931cff495def2c4518793",
+			}
+			if fmt.Sprintf("%x", original) != expected[tc.epoch] {
+				t.Fatalf("epoch %d diverged from Poprysm v7.3.6: %x", tc.epoch, original)
 			}
 			st, err = detect.UnmarshalState(wire)
 			if err != nil {

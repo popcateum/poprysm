@@ -10,6 +10,7 @@ import (
 	"github.com/OffchainLabs/prysm/v7/consensus-types/blocks"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/interfaces"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
 	"github.com/OffchainLabs/prysm/v7/monitoring/tracing/trace"
 	p2ppb "github.com/OffchainLabs/prysm/v7/proto/prysm/v1alpha1"
 	"github.com/OffchainLabs/prysm/v7/time/slots"
@@ -313,7 +314,7 @@ func (f *blocksFetcher) findForkWithPeer(ctx context.Context, pid peer.ID, slot 
 		log.WithFields(logrus.Fields{
 			"peer": pid,
 			"slot": block.Block().Slot(),
-			"root": fmt.Sprintf("%#x", parentRoot),
+			"root": bytesutil.ShortRoot(parentRoot[:]),
 		}).Debug("Block with unknown parent root has been found")
 		bwb, err := sortedBlockWithVerifiedBlobSlice(blocks[i-1:])
 		if err != nil {
@@ -349,6 +350,9 @@ func (f *blocksFetcher) findAncestor(ctx context.Context, pid peer.ID, b interfa
 		if len(blocks) == 0 {
 			break
 		}
+		if blocks[0].Block().Slot() >= outBlocks[len(outBlocks)-1].Block().Slot() {
+			return nil, fmt.Errorf("parent block slot %d is not lower than child slot %d", blocks[0].Block().Slot(), outBlocks[len(outBlocks)-1].Block().Slot())
+		}
 		outBlocks = append(outBlocks, blocks[0])
 	}
 	return nil, errors.New("no common ancestor found")
@@ -373,7 +377,10 @@ func (f *blocksFetcher) bestNonFinalizedSlot() primitives.Slot {
 				target = status.HeadSlot
 			}
 		}
-		return target
+		if target == 0 {
+			return 0
+		}
+		return min(target, f.clock.CurrentSlot())
 	}
 	targetEpoch, peers := f.p2p.Peers().BestNonFinalized(minPeers*2, headEpoch)
 	if targetEpoch == 0 {
@@ -396,7 +403,8 @@ func (f *blocksFetcher) bestNonFinalizedSlot() primitives.Slot {
 		}
 	}
 
-	return targetSlot
+	// Peers may claim a head past the current slot, where no block exists yet to sync to.
+	return min(targetSlot, f.clock.CurrentSlot())
 }
 
 // calculateHeadAndTargetEpochs return node's current head epoch, along with the best known target

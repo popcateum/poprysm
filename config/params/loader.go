@@ -67,6 +67,7 @@ func UnmarshalConfig(yamlFile []byte, conf *BeaconChainConfig) (*BeaconChainConf
 	// sets so the one left at its preset default can be derived from the other.
 	hasSecondsPerSlot, hasSlotDurationMs := false, false
 	var hasPopsicleVersion, hasPopsicleEpoch bool
+	hasAttesterSlashingsDisabledEpoch := false
 	// Convert 0x hex inputs to fixed bytes arrays
 	lines := strings.Split(strings.ReplaceAll(string(yamlFile), "\r\n", "\n"), "\n")
 	if conf == nil {
@@ -110,6 +111,9 @@ func UnmarshalConfig(yamlFile []byte, conf *BeaconChainConfig) (*BeaconChainConf
 		if strings.HasPrefix(line, "SLOT_DURATION_MS:") {
 			hasSlotDurationMs = true
 		}
+		if strings.HasPrefix(line, "ATTESTER_SLASHINGS_DISABLED_EPOCH:") {
+			hasAttesterSlashingsDisabledEpoch = true
+		}
 		if !strings.HasPrefix(line, "#") && strings.Contains(line, "0x") {
 			parts := ReplaceHexStringWithYAMLFormat(line)
 			lines[i] = strings.Join(parts, "\n")
@@ -129,6 +133,9 @@ func UnmarshalConfig(yamlFile []byte, conf *BeaconChainConfig) (*BeaconChainConf
 	}
 	if !hasConfigName {
 		conf.ConfigName = DevnetName
+	}
+	if !hasAttesterSlashingsDisabledEpoch && conf.ConfigName != MainnetName {
+		conf.AttesterSlashingsDisabledEpoch = conf.FarFutureEpoch
 	}
 	if err := reconcileSlotDuration(conf, hasSecondsPerSlot, hasSlotDurationMs); err != nil {
 		return nil, err

@@ -97,6 +97,8 @@ var placeholderFields = []string{
 	"EIP7002_FORK_VERSION",
 	"EIP7732_FORK_EPOCH",
 	"EIP7732_FORK_VERSION",
+	"EIP7805_FORK_EPOCH",
+	"EIP7805_FORK_VERSION",
 	"EIP7928_FORK_EPOCH",
 	"EIP7928_FORK_VERSION",
 	"EIP8025_FORK_EPOCH",
@@ -106,15 +108,22 @@ var placeholderFields = []string{
 	"EIP8321_FORK_EPOCH",
 	"EIP8321_FORK_VERSION",
 	"EPOCHS_PER_SHUFFLING_PHASE",
-	"FIELD_ELEMENTS_PER_CELL",       // Configured as a constant in config/fieldparams/mainnet.go
-	"FIELD_ELEMENTS_PER_EXT_BLOB",   // Configured in proto/ssz_proto_library.bzl
-	"INCLUSION_LIST_COMMITTEE_SIZE", // Configured as a constant in config/fieldparams/mainnet.go
+	"FIELD_ELEMENTS_PER_CELL",     // Configured as a constant in config/fieldparams/mainnet.go
+	"FIELD_ELEMENTS_PER_EXT_BLOB", // Configured in proto/ssz_proto_library.bzl
+	"INCLUSION_LIST_COMMITTEE_SIZE",
+	"INCLUSION_LIST_DUE_BPS",
 	"INCLUSION_LIST_SUBMISSION_DEADLINE",
+	"IZAR_FORK_EPOCH",
+	"IZAR_FORK_VERSION",
 	"KZG_COMMITMENTS_INCLUSION_PROOF_DEPTH", // Configured in proto/ssz_proto_library.bzl
+	"MAX_REQUEST_INCLUSION_LIST",
+	"MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST",
 	"MIN_BLOB_DATA_RETENTION_MS",
+	"MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS",
 	"NUMBER_OF_COLUMNS", // Configured as a constant in config/fieldparams/mainnet.go
 	"SLOT_DURATION_MS_EIP8198",
 	"TARGET_NUMBER_OF_PEERS",
+	"UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY",
 	"UPDATE_TIMEOUT",
 	"WHISK_EPOCHS_PER_SHUFFLING_PHASE",
 	"WHISK_FORK_EPOCH",
@@ -592,6 +601,59 @@ func TestUnmarshalConfig_SlotDurationReconciliation(t *testing.T) {
 	}
 }
 
+func TestUnmarshalConfig_AttesterSlashingsDisabledEpoch(t *testing.T) {
+	farFuture := params.MainnetConfig().FarFutureEpoch
+	tests := []struct {
+		name string
+		yaml string
+		want primitives.Epoch
+	}{
+		{
+			name: "omitted",
+			yaml: "PRESET_BASE: 'mainnet'\nCONFIG_NAME: 'testnet'\nGLOAS_FORK_EPOCH: 7\n",
+			want: farFuture,
+		},
+		{
+			name: "omitted without a config name",
+			yaml: "PRESET_BASE: 'mainnet'\nGLOAS_FORK_EPOCH: 7\n",
+			want: farFuture,
+		},
+		{
+			name: "omitted with the minimal preset",
+			yaml: "PRESET_BASE: 'minimal'\nCONFIG_NAME: 'testnet'\nGLOAS_FORK_EPOCH: 7\n",
+			want: farFuture,
+		},
+		{
+			name: "set",
+			yaml: "PRESET_BASE: 'mainnet'\nCONFIG_NAME: 'testnet'\nGLOAS_FORK_EPOCH: 7\nATTESTER_SLASHINGS_DISABLED_EPOCH: 3\n",
+			want: 3,
+		},
+		{
+			name: "set after the gloas fork",
+			yaml: "PRESET_BASE: 'mainnet'\nCONFIG_NAME: 'testnet'\nGLOAS_FORK_EPOCH: 7\nATTESTER_SLASHINGS_DISABLED_EPOCH: 9\n",
+			want: 9,
+		},
+		{
+			name: "omitted on mainnet",
+			yaml: "PRESET_BASE: 'mainnet'\nCONFIG_NAME: 'mainnet'\n",
+			want: params.MainnetConfig().AttesterSlashingsDisabledEpoch,
+		},
+		{
+			name: "set on mainnet",
+			yaml: "PRESET_BASE: 'mainnet'\nCONFIG_NAME: 'mainnet'\nATTESTER_SLASHINGS_DISABLED_EPOCH: 3\n",
+			want: 3,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := params.UnmarshalConfig([]byte(tt.yaml), nil)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, cfg.AttesterSlashingsDisabledEpoch)
+		})
+	}
+}
+
 func TestConfigToYaml_SlotDuration(t *testing.T) {
 	t.Run("whole seconds emit both keys and round-trip", func(t *testing.T) {
 		cfg := params.MainnetConfig().Copy()
@@ -629,6 +691,7 @@ func TestPopsicleConfig(t *testing.T) {
 	require.Equal(t, uint64(11000), uint64(cfg.PopsicleForkEpoch))
 	require.Equal(t, uint64(11010), uint64(cfg.GloasForkEpoch))
 	require.Equal(t, cfg.FarFutureEpoch, cfg.HezeForkEpoch)
+	require.Equal(t, cfg.FarFutureEpoch, cfg.AttesterSlashingsDisabledEpoch)
 	require.DeepEqual(t, []byte{0x90, 0x9c, 0xa7, 0x0b}, cfg.GloasForkVersion)
 	require.DeepEqual(t, []byte{0x90, 0x9c, 0xa7, 0x0c}, cfg.HezeForkVersion)
 	require.DeepEqual(t, []byte{0x90, 0x9c, 0xa7, 0x0a}, cfg.PopsicleForkVersion)

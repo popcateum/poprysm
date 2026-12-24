@@ -57,7 +57,7 @@ asset="poprysm-$os-$arch-${tag#v}"
     lipo -verify_arch "$cpu" "package/$exe"
   fi
   if [[ "$arch" == "$host" ]]; then
-    test "$(./package/"$exe" --version)" = "Poprysm/$tag/$commit (Prysm v7.3.2)"
+    test "$(./package/"$exe" --version)" = "Poprysm/$tag/$commit (Prysm v7.5.0-rc.2)"
     ./package/"$exe" beacon --help > /dev/null
     ./package/"$exe" validator --help > /dev/null
   else

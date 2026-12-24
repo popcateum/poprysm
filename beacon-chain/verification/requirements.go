@@ -36,11 +36,14 @@ const (
 	RequirePayloadHashValid
 	RequireExecutionRequestsRootValid
 	RequireExecutionRequestsLimitsValid
-	RequireTransactionsLimitValid
 	RequireWithdrawalsLimitValid
+	RequireTransactionsLimitValid
+	RequireExecutionBlockHashValid
 	RequireEnvelopeSlotAboveFinalized
 	RequireEnvelopeSlotMatchesBlock
 	RequireBuilderSignatureValid
+	RequirePayloadMatchesBlock
+	RequireNoEmptyTransactions
 
 	// Execution payload bid specific.
 	RequireBidCurrentOrNextSlot
@@ -59,6 +62,7 @@ const (
 	RequireBidSignatureValid
 	RequireBidSlotMatches
 	RequireBidCompatibleWithHead
+	RequireBidAfterPayloadAttestationDue
 
 	// Signed proposer preferences specific.
 	RequireProposerPreferencesCurrentOrNextEpoch

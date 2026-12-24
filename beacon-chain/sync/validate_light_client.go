@@ -8,6 +8,7 @@ import (
 	"github.com/OffchainLabs/prysm/v7/config/params"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/interfaces"
 	"github.com/OffchainLabs/prysm/v7/consensus-types/primitives"
+	"github.com/OffchainLabs/prysm/v7/encoding/bytesutil"
 	"github.com/OffchainLabs/prysm/v7/monitoring/tracing"
 	"github.com/OffchainLabs/prysm/v7/monitoring/tracing/trace"
 	"github.com/OffchainLabs/prysm/v7/time/slots"
@@ -64,8 +65,12 @@ func (s *Service) validateLightClientOptimisticUpdate(ctx context.Context, pid p
 		log.WithError(err).Debug("Peer sent a slot that would overflow slot start time")
 		return pubsub.ValidationReject, nil
 	}
+	syncMessageDueBPS := params.BeaconConfig().SyncMessageDueBPS
+	if slots.ToEpoch(newUpdate.SignatureSlot()) >= params.BeaconConfig().GloasForkEpoch {
+		syncMessageDueBPS = params.BeaconConfig().SyncMessageDueBPSGloas
+	}
 	earliestValidTime := slotStart.
-		Add(params.BeaconConfig().SlotComponentDuration(params.BeaconConfig().SyncMessageDueBPS)).
+		Add(params.BeaconConfig().SlotComponentDuration(syncMessageDueBPS)).
 		Add(-params.BeaconConfig().MaximumGossipClockDisparityDuration())
 	if s.cfg.clock.Now().Before(earliestValidTime) {
 		log.Debug("Newly received light client optimistic update ignored. not enough time passed for block to propagate")
@@ -76,7 +81,7 @@ func (s *Service) validateLightClientOptimisticUpdate(ctx context.Context, pid p
 		log.WithFields(logrus.Fields{
 			"attestedSlot":       fmt.Sprintf("%d", newUpdate.AttestedHeader().Beacon().Slot),
 			"signatureSlot":      fmt.Sprintf("%d", newUpdate.SignatureSlot()),
-			"attestedHeaderRoot": fmt.Sprintf("%x", attestedHeaderRoot),
+			"attestedHeaderRoot": bytesutil.ShortRoot(attestedHeaderRoot),
 		}).Debug("Received light client optimistic update is different from the local one. Ignoring.")
 		return pubsub.ValidationIgnore, nil
 	}
@@ -84,7 +89,7 @@ func (s *Service) validateLightClientOptimisticUpdate(ctx context.Context, pid p
 	log.WithFields(logrus.Fields{
 		"attestedSlot":       fmt.Sprintf("%d", newUpdate.AttestedHeader().Beacon().Slot),
 		"signatureSlot":      fmt.Sprintf("%d", newUpdate.SignatureSlot()),
-		"attestedHeaderRoot": fmt.Sprintf("%x", attestedHeaderRoot),
+		"attestedHeaderRoot": bytesutil.ShortRoot(attestedHeaderRoot),
 	}).Debug("New gossiped light client optimistic update validated.")
 
 	msg.ValidatorData = newUpdate.Proto()
@@ -138,8 +143,12 @@ func (s *Service) validateLightClientFinalityUpdate(ctx context.Context, pid pee
 		log.WithError(err).Debug("Peer sent a slot that would overflow slot start time")
 		return pubsub.ValidationReject, nil
 	}
+	syncMessageDueBPS := params.BeaconConfig().SyncMessageDueBPS
+	if slots.ToEpoch(newUpdate.SignatureSlot()) >= params.BeaconConfig().GloasForkEpoch {
+		syncMessageDueBPS = params.BeaconConfig().SyncMessageDueBPSGloas
+	}
 	earliestValidTime := slotStart.
-		Add(params.BeaconConfig().SlotComponentDuration(params.BeaconConfig().SyncMessageDueBPS)).
+		Add(params.BeaconConfig().SlotComponentDuration(syncMessageDueBPS)).
 		Add(-params.BeaconConfig().MaximumGossipClockDisparityDuration())
 	if s.cfg.clock.Now().Before(earliestValidTime) {
 		log.Debug("Newly received light client finality update ignored. not enough time passed for block to propagate")
@@ -150,7 +159,7 @@ func (s *Service) validateLightClientFinalityUpdate(ctx context.Context, pid pee
 		log.WithFields(logrus.Fields{
 			"attestedSlot":       fmt.Sprintf("%d", newUpdate.AttestedHeader().Beacon().Slot),
 			"signatureSlot":      fmt.Sprintf("%d", newUpdate.SignatureSlot()),
-			"attestedHeaderRoot": fmt.Sprintf("%x", attestedHeaderRoot),
+			"attestedHeaderRoot": bytesutil.ShortRoot(attestedHeaderRoot),
 		}).Debug("Received light client finality update is different from the local one. ignoring.")
 		return pubsub.ValidationIgnore, nil
 	}
@@ -158,7 +167,7 @@ func (s *Service) validateLightClientFinalityUpdate(ctx context.Context, pid pee
 	log.WithFields(logrus.Fields{
 		"attestedSlot":       fmt.Sprintf("%d", newUpdate.AttestedHeader().Beacon().Slot),
 		"signatureSlot":      fmt.Sprintf("%d", newUpdate.SignatureSlot()),
-		"attestedHeaderRoot": fmt.Sprintf("%x", attestedHeaderRoot),
+		"attestedHeaderRoot": bytesutil.ShortRoot(attestedHeaderRoot),
 	}).Debug("New gossiped light client finality update validated.")
 
 	msg.ValidatorData = newUpdate.Proto()

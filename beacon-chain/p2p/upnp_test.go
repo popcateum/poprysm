@@ -160,7 +160,7 @@ func TestUPnPRemapDiscovery(t *testing.T) {
 	}
 	seedKey, err := crypto.GenerateKey()
 	require.NoError(t, err)
-	seed, err := seedService.createListener(ip, seedKey)
+	seed, err := seedService.createListener(ip, seedKey, nil)
 	require.NoError(t, err)
 	defer seed.Close()
 
@@ -229,9 +229,9 @@ func TestUPnPRemapDiscovery(t *testing.T) {
 		fresh.custodyInfo = &custodyInfo{}
 		close(fresh.custodyInfoSet)
 		fresh.genesisTime, fresh.genesisValidatorsRoot = s.genesisTime, s.genesisValidatorsRoot
-		d, err := fresh.createListener(ip, fresh.privKey)
+		d, err := fresh.startDiscoveryV5(ip, fresh.privKey)
 		require.NoError(t, err)
-		fresh.dv5Listener = &listenerWrapper{listener: d, listenerCreator: func() (*discover.UDPv5, error) { return fresh.createListener(ip, fresh.privKey) }}
+		fresh.dv5Listener = d
 		stopped := make(chan struct{})
 		go func() { defer close(stopped); fresh.listenForNewNodes() }()
 		found := false

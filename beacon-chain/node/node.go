@@ -239,6 +239,7 @@ func New(cliCtx *cli.Context, cancel context.CancelFunc, optFuncs []func(*cli.Co
 	}
 
 	if beacon.DataColumnStorage == nil {
+		beacon.DataColumnStorageOptions = append(beacon.DataColumnStorageOptions, filesystem.WithDataColumnCacheSnapshot(features.Get().EnableDataColumnCacheSnapshot))
 		dataColumnStorage, err := filesystem.NewDataColumnStorage(cliCtx.Context, beacon.DataColumnStorageOptions...)
 		if err != nil {
 			return nil, errors.Wrap(err, "new data column storage")
@@ -554,6 +555,13 @@ func (b *BeaconNode) Close() {
 
 	log.Info("Stopping beacon node")
 	b.services.StopAll()
+
+	if b.DataColumnStorage != nil {
+		if err := b.DataColumnStorage.Close(); err != nil {
+			log.WithError(err).Error("Failed to close data column storage")
+		}
+	}
+
 	if err := b.db.Close(); err != nil {
 		log.WithError(err).Error("Failed to close database")
 	}
@@ -931,11 +939,17 @@ func (b *BeaconNode) registerInitialSyncService(complete chan struct{}) error {
 		return err
 	}
 
+	var web3Service *execution.Service
+	if err := b.services.FetchService(&web3Service); err != nil {
+		return err
+	}
+
 	opts := []initialsync.Option{
 		initialsync.WithVerifierWaiter(b.verifyInitWaiter),
 		initialsync.WithSyncChecker(b.syncChecker),
 	}
 	is := initialsync.NewService(b.ctx, &initialsync.Config{
+		ReconstructPayloads: web3Service.ReconstructFullGloasExecutionPayloadsByHash,
 		DB:                  b.db,
 		Chain:               chainService,
 		P2P:                 b.fetchP2P(),

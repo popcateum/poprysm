@@ -58,7 +58,8 @@ func (s *Service) processPendingPayloadEnvelope(ctx context.Context, root [32]by
 			log.WithError(err).Debug("Could not get pending execution payload envelope")
 			continue
 		}
-		if s.hasSeenPayloadEnvelope(root, env.BuilderIndex()) {
+		// The chain ignores envelopes for an imported payload without verifying them, so do not relay those.
+		if s.hasSeenPayloadEnvelope(root, env.BuilderIndex()) || s.cfg.chain.HasFullNode(root) {
 			continue
 		}
 		if s.hasBadBlock(root) {
@@ -67,7 +68,8 @@ func (s *Service) processPendingPayloadEnvelope(ctx context.Context, root [32]by
 		}
 
 		v := verification.NewEnvelopeVerifier(e, []verification.Requirement{verification.RequireTransactionsLimitValid})
-		if err := v.VerifyTransactionsLimit(bid, s.cfg.chain.GasLimit); err != nil {
+		parentGasLimit, err := s.cfg.chain.GasLimit(block.Block().ParentRoot(), bid.ParentBlockHash())
+		if err := v.VerifyTransactionsLimit(bid, parentGasLimit, err == nil && parentGasLimit != 0); err != nil {
 			log.WithError(err).Debug("Ignoring pending payload envelope with invalid transaction count")
 			continue
 		}

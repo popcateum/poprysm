@@ -352,15 +352,16 @@ func (s *Server) validateEnvelopeGossip(ctx context.Context, w http.ResponseWrit
 		httputil.HandleError(w, "gossip validation failed: "+err.Error(), http.StatusBadRequest)
 		return false
 	}
-	if err := v.VerifyTransactionsLimit(bid, s.ForkchoiceFetcher.GasLimit); err != nil {
-		httputil.HandleError(w, "gossip validation failed: "+err.Error(), http.StatusBadRequest)
-		return false
-	}
 	if err := v.VerifyExecutionRequestsLimits(); err != nil {
 		httputil.HandleError(w, "gossip validation failed: "+err.Error(), http.StatusBadRequest)
 		return false
 	}
 	if err := v.VerifyWithdrawalsLimit(); err != nil {
+		httputil.HandleError(w, "gossip validation failed: "+err.Error(), http.StatusBadRequest)
+		return false
+	}
+	parentGasLimit, err := s.ForkchoiceFetcher.GasLimit(blk.Block().ParentRoot(), bid.ParentBlockHash())
+	if err := v.VerifyTransactionsLimit(bid, parentGasLimit, err == nil && parentGasLimit != 0); err != nil {
 		httputil.HandleError(w, "gossip validation failed: "+err.Error(), http.StatusBadRequest)
 		return false
 	}
